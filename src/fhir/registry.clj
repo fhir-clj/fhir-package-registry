@@ -465,15 +465,73 @@ order by d.source_name, d.source_version
 limit 1000
 "}))
 
+(defn parse-int [s default]
+  (if (and s (not (str/blank? s)))
+    (try (Integer/parseInt s) (catch Exception _ default))
+    default))
+
+(def package-name-ext-url    "https://get-ig.org/package-name")
+(def package-version-ext-url "https://get-ig.org/package-version")
+
+(defn add-package-meta
+  "Move :package_name, :package_version, :_filename out of the flat record
+   into FHIR-conformant meta.extension entries."
+  [resource]
+  (let [pkg-name (:package_name resource)
+        pkg-ver  (:package_version resource)
+        ext (cond-> (vec (get-in resource [:meta :extension]))
+              pkg-name (conj {:url package-name-ext-url    :valueString pkg-name})
+              pkg-ver  (conj {:url package-version-ext-url :valueString pkg-ver}))]
+    (cond-> (dissoc resource :package_name :package_version :_filename)
+      (seq ext) (assoc-in [:meta :extension] ext))))
+
+(defn canonicals-where [request]
+  (let [{q :search url :url version :version r-type :resource-type
+         pkg-name :package-name pkg-version :package-version} (:query-params request)
+        clauses (cond-> {}
+                  (and q (not (str/blank? q)))
+                  (assoc :search [:ilike [:pg/sql "url || '|' || coalesce(version,package_version)"]
+                                  [:pg/param (str "%" (str/replace q #"\s+" "%") "%")]])
+                  (and url (not (str/blank? url)))
+                  (assoc :url [:= :url [:pg/param url]])
+                  (and version (not (str/blank? version)))
+                  (assoc :version [:= :version [:pg/param version]])
+                  (and r-type (not (str/blank? r-type)))
+                  (assoc :resource-type [:= [:pg/sql "\"resourceType\""] [:pg/param r-type]])
+                  (and pkg-name (not (str/blank? pkg-name)))
+                  (assoc :package-name [:= :package_name [:pg/param pkg-name]])
+                  (and pkg-version (not (str/blank? pkg-version)))
+                  (assoc :package-version [:= :package_version [:pg/param pkg-version]]))]
+    (when (seq clauses) clauses)))
+
+(defn canonicals-paging [request]
+  (let [limit (-> (parse-int (:limit (:query-params request)) 300) (max 1) (min 1000))
+        page  (-> (parse-int (:page (:query-params request)) 1) (max 1))]
+    {:limit limit :page page :offset (* (dec page) limit)}))
+
 (defn search-canonicals [context request]
-  (let [q (:search (:query-params request))]
+  (let [{:keys [limit offset]} (canonicals-paging request)]
     (pg/execute! context {:dsql {:select [:pg/list :id :url :version :package_name :package_version :_filename [:pg/sql "\"resourceType\""]]
                                  :from :fhir_packages.canonical
                                  ;; :order-by [:pg/list :url :version]
-                                 :where (when (and q (not (str/blank? q)))
-                                          [:ilike [:pg/sql "url || '|' || coalesce(version,package_version)"]
-                                           [:pg/param (str "%" (str/replace q #"\s+" "%") "%")]])
-                                 :limit 300}})))
+                                 :where (canonicals-where request)
+                                 :limit limit
+                                 :offset offset}})))
+
+(defn search-canonicals-full [context request]
+  (let [{:keys [limit offset]} (canonicals-paging request)]
+    (->> (pg/execute! context {:dsql {:select :*
+                                      :from :fhir_packages.canonical
+                                      :where (canonicals-where request)
+                                      :limit limit
+                                      :offset offset}})
+         (mapv pg.repo/process-resource))))
+
+(defn count-canonicals [context request]
+  (-> (pg/execute! context {:dsql {:select [:pg/list [:pg/sql "count(*) as total"]]
+                                   :from :fhir_packages.canonical
+                                   :where (canonicals-where request)}})
+      first :total))
 
 
 
@@ -497,8 +555,17 @@ limit 1000
   canonicals
   [context request]
   (let [canonicals (search-canonicals context request)]
-    (if (uui/hx-target request)
+    (cond
+      (json? request)
+      {:status 200
+       :headers {"content-type" "application/json"}
+       :body {:total (count-canonicals context request)
+              :canonicals (mapv add-package-meta (search-canonicals-full context request))}}
+
+      (uui/hx-target request)
       (uui/response (canonicals-grid context request canonicals))
+
+      :else
       (layout
        context request
        [:div {:class "p-3" }
@@ -529,24 +596,33 @@ limit 1000
 (defn ^{:http {:path "/canonicals/:id"}}
   show-canonical
   [context {{id :id} :route-params :as request}]
-  (let [canonical (pg.repo/read context {:table :fhir_packages.canonical :match {:id id}})
-        schema-view #(uui/yaml-block (fhir.schema.translate/translate canonical))
-        tabs-view (fragment-tabs request
-                        "JSON" #(uui/json-block canonical)
-                        "FHIR Schema" schema-view
-                        "Other Versions" #(other-canonical-versions context canonical))]
-    (println :? (uui/hx-target request) (= "tab" (uui/hx-target request)))
-    (if (= "tab" (uui/hx-target request))
-      (uui/response tabs-view)
-      (layout
-       context request
-       [:div {:class "p-3" }
-        (uui/breadcramp
-         ["/" "Packages"]
-         [(str "/" (:package_name canonical) "/" (:package_version canonical))
-          (str (:package_name canonical) "@" (:package_version canonical))]
-         ["#" (:url canonical)])
-        [:div {:class "mt-4"} tabs-view ]]))))
+  (let [canonical (pg.repo/read context {:table :fhir_packages.canonical :match {:id id}})]
+    (cond
+      (nil? canonical)
+      {:status 404}
+
+      (json? request)
+      {:status 200
+       :headers {"content-type" "application/json"}
+       :body (add-package-meta canonical)}
+
+      :else
+      (let [schema-view #(uui/yaml-block (fhir.schema.translate/translate canonical))
+            tabs-view (fragment-tabs request
+                            "JSON" #(uui/json-block canonical)
+                            "FHIR Schema" schema-view
+                            "Other Versions" #(other-canonical-versions context canonical))]
+        (if (= "tab" (uui/hx-target request))
+          (uui/response tabs-view)
+          (layout
+           context request
+           [:div {:class "p-3" }
+            (uui/breadcramp
+             ["/" "Packages"]
+             [(str "/" (:package_name canonical) "/" (:package_version canonical))
+              (str (:package_name canonical) "@" (:package_version canonical))]
+             ["#" (:url canonical)])
+            [:div {:class "mt-4"} tabs-view ]]))))))
 
 
 (defn all-keys [xs]
