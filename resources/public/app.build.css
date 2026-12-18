@@ -305,6 +305,9 @@
   .-mt-2 {
     margin-top: calc(var(--spacing) * -2);
   }
+  .-mt-4 {
+    margin-top: calc(var(--spacing) * -4);
+  }
   .mt-0\.5 {
     margin-top: calc(var(--spacing) * 0.5);
   }
@@ -328,6 +331,9 @@
   }
   .mt-16 {
     margin-top: calc(var(--spacing) * 16);
+  }
+  .mr-1\.5 {
+    margin-right: calc(var(--spacing) * 1.5);
   }
   .-mb-px {
     margin-bottom: -1px;
@@ -432,9 +438,6 @@
   .w-64 {
     width: calc(var(--spacing) * 64);
   }
-  .w-72 {
-    width: calc(var(--spacing) * 72);
-  }
   .w-80 {
     width: calc(var(--spacing) * 80);
   }
@@ -462,17 +465,8 @@
   .min-w-64 {
     min-width: calc(var(--spacing) * 64);
   }
-  .min-w-\[560px\] {
-    min-width: 560px;
-  }
-  .min-w-\[640px\] {
-    min-width: 640px;
-  }
   .min-w-\[720px\] {
     min-width: 720px;
-  }
-  .min-w-\[900px\] {
-    min-width: 900px;
   }
   .flex-1 {
     flex: 1;
@@ -544,16 +538,8 @@
   .gap-4 {
     gap: calc(var(--spacing) * 4);
   }
-  .gap-6 {
-    gap: calc(var(--spacing) * 6);
-  }
   .gap-8 {
     gap: calc(var(--spacing) * 8);
-  }
-  :where(.space-y-1\.5 > :not(:last-child)) {
-    --tw-space-y-reverse: 0;
-    margin-block-start: calc(calc(var(--spacing) * 1.5) * var(--tw-space-y-reverse));
-    margin-block-end: calc(calc(var(--spacing) * 1.5) * calc(1 - var(--tw-space-y-reverse)));
   }
   :where(.space-y-4 > :not(:last-child)) {
     --tw-space-y-reverse: 0;
@@ -570,6 +556,9 @@
   }
   .gap-x-3 {
     column-gap: calc(var(--spacing) * 3);
+  }
+  .gap-x-4 {
+    column-gap: calc(var(--spacing) * 4);
   }
   .gap-x-6 {
     column-gap: calc(var(--spacing) * 6);
@@ -803,9 +792,15 @@
   .font-mono {
     font-family: var(--font-mono);
   }
+  .font-sans {
+    font-family: var(--font-sans);
+  }
   .text-sm {
     font-size: var(--text-sm);
     line-height: var(--tw-leading, var(--text-sm--line-height));
+  }
+  .text-\[12px\] {
+    font-size: 12px;
   }
   .text-\[13px\] {
     font-size: 13px;
@@ -825,6 +820,9 @@
   .tracking-\[-0\.5px\] {
     --tw-tracking: -0.5px;
     letter-spacing: -0.5px;
+  }
+  .\[overflow-wrap\:anywhere\] {
+    overflow-wrap: anywhere;
   }
   .break-words {
     overflow-wrap: break-word;
@@ -928,6 +926,9 @@
   .outline-border-primary {
     outline-color: var(--color-border-primary);
   }
+  .filter {
+    filter: var(--tw-blur, ) var(--tw-brightness, ) var(--tw-contrast, ) var(--tw-grayscale, ) var(--tw-hue-rotate, ) var(--tw-invert, ) var(--tw-saturate, ) var(--tw-sepia, ) var(--tw-drop-shadow, );
+  }
   .backdrop-blur {
     --tw-backdrop-blur: blur(8px);
     -webkit-backdrop-filter: var(--tw-backdrop-blur, ) var(--tw-backdrop-brightness, ) var(--tw-backdrop-contrast, ) var(--tw-backdrop-grayscale, ) var(--tw-backdrop-hue-rotate, ) var(--tw-backdrop-invert, ) var(--tw-backdrop-opacity, ) var(--tw-backdrop-saturate, ) var(--tw-backdrop-sepia, );
@@ -992,6 +993,9 @@
     .hover\:underline:hover {
       text-decoration-line: underline;
     }
+    .hover\:opacity-80:hover {
+      opacity: 80%;
+    }
   }
   .focus\:not-sr-only:focus {
     position: static;
@@ -1041,9 +1045,44 @@
   .focus\:outline-fg-secondary:focus {
     outline-color: var(--color-fg-secondary);
   }
+  .disabled\:cursor-not-allowed:disabled {
+    cursor: not-allowed;
+  }
+  .disabled\:opacity-50:disabled {
+    opacity: 50%;
+  }
+  @media (width < 40rem) {
+    .max-sm\:block {
+      display: block;
+    }
+    .max-sm\:pt-0 {
+      padding-top: 0px;
+    }
+    .max-sm\:pt-0\.5 {
+      padding-top: calc(var(--spacing) * 0.5);
+    }
+    .max-sm\:pt-1 {
+      padding-top: var(--spacing);
+    }
+    .max-sm\:pb-0 {
+      padding-bottom: 0px;
+    }
+    .max-sm\:pb-1 {
+      padding-bottom: var(--spacing);
+    }
+  }
   @media (width >= 40rem) {
     .sm\:block {
       display: block;
+    }
+    .sm\:hidden {
+      display: none;
+    }
+    .sm\:table-cell {
+      display: table-cell;
+    }
+    .sm\:w-72 {
+      width: calc(var(--spacing) * 72);
     }
     .sm\:flex-row {
       flex-direction: row;
@@ -1067,9 +1106,17 @@
       display: block;
     }
   }
+  @media (width >= 48rem) {
+    .md\:table-cell {
+      display: table-cell;
+    }
+  }
   @media (width >= 64rem) {
     .lg\:col-span-2 {
       grid-column: span 2 / span 2;
+    }
+    .lg\:table-cell {
+      display: table-cell;
     }
     .lg\:grid-cols-3 {
       grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1077,6 +1124,31 @@
     .lg\:px-8 {
       padding-inline: calc(var(--spacing) * 8);
     }
+  }
+  @media (width >= 80rem) {
+    .xl\:table-cell {
+      display: table-cell;
+    }
+  }
+  @media (width < 40rem) {
+    .max-sm\:\[\&_tbody\]\:block tbody {
+      display: block;
+    }
+    .max-sm\:\[\&_td\]\:w-full td {
+      width: 100%;
+    }
+    .max-sm\:\[\&_td\:not\(\.hidden\)\]\:block td:not(.hidden) {
+      display: block;
+    }
+    .max-sm\:\[\&_thead\]\:hidden thead {
+      display: none;
+    }
+    .max-sm\:\[\&_tr\]\:block tr {
+      display: block;
+    }
+  }
+  .\[\&\>span\]\:max-w-full > span {
+    max-width: 100%;
   }
   .only-diff .\[\.only-diff_\&\]\:block {
     display: block;
@@ -1468,6 +1540,59 @@
   inherits: false;
   initial-value: solid;
 }
+@property --tw-blur {
+  syntax: "*";
+  inherits: false;
+}
+@property --tw-brightness {
+  syntax: "*";
+  inherits: false;
+}
+@property --tw-contrast {
+  syntax: "*";
+  inherits: false;
+}
+@property --tw-grayscale {
+  syntax: "*";
+  inherits: false;
+}
+@property --tw-hue-rotate {
+  syntax: "*";
+  inherits: false;
+}
+@property --tw-invert {
+  syntax: "*";
+  inherits: false;
+}
+@property --tw-opacity {
+  syntax: "*";
+  inherits: false;
+}
+@property --tw-saturate {
+  syntax: "*";
+  inherits: false;
+}
+@property --tw-sepia {
+  syntax: "*";
+  inherits: false;
+}
+@property --tw-drop-shadow {
+  syntax: "*";
+  inherits: false;
+}
+@property --tw-drop-shadow-color {
+  syntax: "*";
+  inherits: false;
+}
+@property --tw-drop-shadow-alpha {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 100%;
+}
+@property --tw-drop-shadow-size {
+  syntax: "*";
+  inherits: false;
+}
 @property --tw-backdrop-blur {
   syntax: "*";
   inherits: false;
@@ -1545,6 +1670,19 @@
       --tw-ring-offset-color: #fff;
       --tw-ring-offset-shadow: 0 0 #0000;
       --tw-outline-style: solid;
+      --tw-blur: initial;
+      --tw-brightness: initial;
+      --tw-contrast: initial;
+      --tw-grayscale: initial;
+      --tw-hue-rotate: initial;
+      --tw-invert: initial;
+      --tw-opacity: initial;
+      --tw-saturate: initial;
+      --tw-sepia: initial;
+      --tw-drop-shadow: initial;
+      --tw-drop-shadow-color: initial;
+      --tw-drop-shadow-alpha: 100%;
+      --tw-drop-shadow-size: initial;
       --tw-backdrop-blur: initial;
       --tw-backdrop-brightness: initial;
       --tw-backdrop-contrast: initial;

@@ -122,7 +122,7 @@
    :ghost     "text-fg-secondary hover:bg-bg-tertiary hover:text-text-primary"})
 
 (defn button-class [variant]
-  (cls "inline-flex cursor-pointer items-center justify-center gap-x-1.5 rounded-md px-2.5 py-1.5 text-sm font-semibold transition-colors"
+  (cls "inline-flex cursor-pointer items-center justify-center gap-x-1.5 rounded-md px-2.5 py-1.5 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50"
        (get button-variants variant (:secondary button-variants))))
 
 (defn button
@@ -244,15 +244,15 @@
   The last crumb is the current page and is not a link."
   [& crumbs]
   [:nav {:aria-label "Breadcrumb" :class "mb-4"}
-   (into [:ol {:role "list" :class "flex min-w-0 items-center gap-1.5 text-sm"}]
+   (into [:ol {:role "list" :class "flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-sm"}]
          (map-indexed
           (fn [idx [href label]]
             (let [last? (= idx (dec (count crumbs)))]
-              [:li {:class (cls "flex items-center gap-1.5" (if last? "min-w-0" "shrink-0"))}
+              [:li {:class "flex min-w-0 items-center gap-1.5"}
                (when (pos? idx) (ico/chevron-right "size-4 shrink-0 text-text-tertiary" :sm))
                (if (or last? (nil? href))
                  [:span {:class "truncate font-medium text-text-primary" :aria-current "page" :title label} label]
-                 [:a {:href href :class "font-medium text-text-secondary hover:text-text-primary"} label])]))
+                 [:a {:href href :title label :class "truncate font-medium text-text-secondary hover:text-text-primary"} label])]))
           crumbs))])
 
 (defn page-header
@@ -263,7 +263,7 @@
    [:div {:class "min-w-0 flex-1"}
     [:div {:class "flex flex-wrap items-center gap-x-3 gap-y-2"}
      ;; JetBrains Mono ships 400–500 only: medium avoids a synthesised bold.
-     [:h1 {:class (cls "typo-page-title break-words text-text-primary" (when mono? "font-mono font-medium tracking-[-0.5px]"))} title]
+     [:h1 {:class (cls "typo-page-title min-w-0 max-w-full [overflow-wrap:anywhere] text-text-primary" (when mono? "font-mono font-medium tracking-[-0.5px]"))} title]
      (seq badges)]
     (when subtitle
       [:p {:class "typo-body14 mt-2 max-w-3xl text-text-secondary"} subtitle])]
@@ -349,7 +349,7 @@
                     (first tab-defs))]
     [:div#tab
      [:div {:class "border-b border-border-secondary"}
-      [:nav {:class "-mb-px flex gap-6 overflow-x-auto" :aria-label "Tabs"}
+      [:nav {:class "-mb-px flex gap-4 overflow-x-auto sm:gap-6" :aria-label "Tabs"}
        (for [{:keys [key label count]} tab-defs
              :let [active? (= key (:key current))]]
          [:a (cond-> {:href (str "?tab=" (codec/url-encode key))
@@ -416,6 +416,26 @@
    (for [[v l] options]
      [:option {:value v :selected (= (str v) (str value))} l])])
 
+(def ^:private hide-below-classes
+  {:sm "hidden sm:table-cell"
+   :md "hidden md:table-cell"
+   :lg "hidden lg:table-cell"
+   :xl "hidden xl:table-cell"})
+
+(defn- hide-cells
+  "Adds the hiding classes of `hidden` (one entry per column, nil to keep) to the cells of a row."
+  [hidden row]
+  (if (and (vector? row) (= :tr (first row)) (map? (second row)))
+    (let [[tag attrs & cells] row]
+      (into [tag attrs]
+            (map-indexed (fn [i cell]
+                           (let [hide (get hidden i)]
+                             (if (and hide (vector? cell) (map? (second cell)))
+                               (update-in cell [1 :class] cls hide)
+                               cell)))
+                         cells)))
+    row))
+
 (defn table
   "Data table inside a bordered card.
 
@@ -423,25 +443,34 @@
   instead of pushing the last column out of view. Columns without a width share what is left.
   Below `min-width` the table scrolls sideways inside its card.
 
-  opts:    {:columns [{:label \"Package\" :class \"w-40\" :align :right} …]   (nil label = icon column)
+  opts:    {:columns [{:label \"Package\" :class \"w-40\" :align :right :hide-below :md} …]
+                                                         (nil label = icon column)
             :min-width \"min-w-[720px]\"
+            :stack-below-sm? true   on phones each row becomes a block, its cells one under another
             :empty hiccup shown when there are no rows}
-  rows:    seq of rows built with `tr` / `td`"
-  [{:keys [columns empty min-width]} rows]
-  [:div {:class "overflow-hidden rounded-xl border border-border-secondary"}
-   [:div {:class "overflow-x-auto"}
-    [:table {:class (cls "w-full table-fixed" (or min-width "min-w-[720px]"))}
-     [:thead {:class "border-b border-border-secondary bg-bg-secondary"}
-      [:tr
-       (for [{:keys [label class align]} columns]
-         [:th {:scope "col"
-               :class (cls "typo-eyebrow truncate px-4 py-2.5 text-text-secondary"
-                           (if (= :right align) "text-right" "text-left")
-                           class)}
-          (or label [:span {:class "sr-only"} "Icon"])])]]
-     (when (seq rows)
-       (into [:tbody {:class "divide-y divide-border-secondary bg-bg-primary"}] rows))]]
-   (when (empty? rows) empty)])
+  rows:    seq of rows built with `tr` / `td`
+
+  A column with :hide-below (:sm :md :lg :xl) is left out on narrower screens, header and
+  cells alike, so that the columns that identify a row keep their room on a phone."
+  [{:keys [columns empty min-width stack-below-sm?]} rows]
+  (let [hidden (mapv #(get hide-below-classes (:hide-below %)) columns)
+        rows   (if (some some? hidden) (map #(hide-cells hidden %) rows) rows)]
+    [:div {:class "overflow-hidden rounded-xl border border-border-secondary"}
+     [:div {:class "overflow-x-auto"}
+      [:table {:class (cls "w-full table-fixed" (or min-width "min-w-[720px]")
+                           (when stack-below-sm?
+                             "max-sm:block max-sm:[&_thead]:hidden max-sm:[&_tbody]:block max-sm:[&_tr]:block max-sm:[&_td:not(.hidden)]:block max-sm:[&_td]:w-full"))}
+       [:thead {:class "border-b border-border-secondary bg-bg-secondary"}
+        [:tr
+         (for [[{:keys [label class align]} hide] (map vector columns hidden)]
+           [:th {:scope "col"
+                 :class (cls "typo-eyebrow truncate px-4 py-2.5 text-text-secondary"
+                             (if (= :right align) "text-right" "text-left")
+                             class hide)}
+            (or label [:span {:class "sr-only"} "Icon"])])]]
+       (when (seq rows)
+         (into [:tbody {:class "divide-y divide-border-secondary bg-bg-primary"}] rows))]]
+     (when (empty? rows) empty)]))
 
 (defn tr [& cells]
   (into [:tr {:class "transition-colors hover:bg-bg-secondary"}] cells))
@@ -460,14 +489,27 @@
        (seq content)
        (into [:div {:class "truncate"}] content))]))
 
+(defn singular
+  "English singular of a plural noun phrase: the last word loses its plural ending."
+  [noun]
+  (cond
+    (str/ends-with? noun "ies") (str (subs noun 0 (- (count noun) 3)) "y")
+    (str/ends-with? noun "s")   (subs noun 0 (dec (count noun)))
+    :else                       noun))
+
 (defn pager
   "Previous / next navigation under a table.
   opts: {:path \"/canonicals\" :params {…} :page 2 :has-next? true :shown 100 :total 1234 :noun \"canonicals\"}
-  :total is optional — without it only the visible range is described."
+  :total is optional — without it only the visible range is described.
+  :noun is plural; for exactly one item its singular is used (packages → package,
+  broken dependencies → broken dependency)."
   [{:keys [path params page has-next? shown total per-page noun]}]
   (let [page  (or page 1)
         from  (inc (* (dec page) (or per-page 0)))
         to    (+ (dec from) (or shown 0))
+        one?  (if total (= "1" (str total)) (= 1 shown))
+        noun  (when noun (if one? (singular noun) noun))
+        num   (fn [x] [:span {:class "font-medium tabular-nums text-text-primary"} x])
         step  (fn [enabled? target label icon-left icon-right]
                 (if enabled?
                   [:a {:href (url path (assoc params :page (when (> target 1) target)))
@@ -478,10 +520,13 @@
                    icon-left label icon-right]))]
     [:div {:class "mt-4 flex flex-wrap items-center justify-between gap-3"}
      [:p {:class "text-sm text-text-secondary"}
-      (when (pos? (or shown 0))
-        (list "Showing " [:span {:class "font-medium tabular-nums text-text-primary"} from "–" to]
-              (when total (list " of " [:span {:class "font-medium tabular-nums text-text-primary"} total]))
-              (when noun (str " " noun))))]
+      (cond
+        (not (pos? (or shown 0))) nil
+        ;; everything fits on one page: “3 packages”, not “Showing 1–3 of 3 packages”
+        (and (= 1 page) (not has-next?)) (list (num (or total shown)) (when noun (str " " noun)))
+        :else (list "Showing " (num (list from "–" to))
+                    (when total (list " of " (num total)))
+                    (when noun (str " " noun))))]
      (when (or (> page 1) has-next?)
        [:nav {:class "flex items-center gap-2" :aria-label "Pagination"}
         (step (> page 1) (dec page) "Previous" (ico/chevron-left "size-4" :sm) nil)
