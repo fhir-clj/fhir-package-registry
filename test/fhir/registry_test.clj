@@ -1,5 +1,6 @@
 (ns fhir.registry-test
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
+            [clojure.string :as str]
             [fhir.registry :as registry]
             [pg]
             [pg.repo]
@@ -233,3 +234,25 @@
 
     (finally
       (delete-fixture!))))
+
+(deftest robots-txt-test
+  (let [resp (registry/robots *context* {})
+        body (:body resp)
+        [common seo] (str/split body #"\n\n")]
+    (is (= 200 (:status resp)))
+    (is (re-find #"text/plain" (get-in resp [:headers "content-type"])))
+
+    (testing "all crawlers: tabs and the compare page are closed, requests are paced"
+      (is (re-find #"(?m)^User-agent: \*$" common))
+      (is (re-find #"(?m)^Disallow: /\*\?tab=$" common))
+      (is (re-find #"(?m)^Disallow: /canonicals/compare$" common))
+      (is (re-find #"(?m)^Crawl-delay: 1$" common)))
+
+    (testing "resource and package pages stay open for all crawlers"
+      (is (not (re-find #"(?m)^Disallow: /$" common)))
+      (is (not (re-find #"(?m)^Disallow: /canonicals/?$" common))))
+
+    (testing "SEO link crawlers are closed completely"
+      (doseq [bot ["MJ12bot" "AhrefsBot" "DotBot" "SERankingBacklinksBot" "SemrushBot"]]
+        (is (re-find (re-pattern (str "(?m)^User-agent: " bot "$")) seo)))
+      (is (re-find #"(?m)^Disallow: /$" seo)))))

@@ -690,6 +690,31 @@ limit 1000
   {:status 200
    :body "OK"})
 
+;; Rules for crawlers. Tabs are plain links (?tab=...), so without these rules
+;; a crawler fetches every page once per tab; SEO link crawlers bring no visitors.
+(def robots-txt
+  (str/join
+   "\n"
+   ["User-agent: *"
+    "Disallow: /*?tab="
+    "Disallow: /canonicals/compare"
+    "Crawl-delay: 1"
+    ""
+    "User-agent: MJ12bot"
+    "User-agent: AhrefsBot"
+    "User-agent: DotBot"
+    "User-agent: SERankingBacklinksBot"
+    "User-agent: SemrushBot"
+    "Disallow: /"
+    ""]))
+
+(defn ^{:http {:path "/robots.txt"}}
+  robots
+  [_context _request]
+  {:status 200
+   :headers {"content-type" "text/plain; charset=utf-8"}
+   :body robots-txt})
+
 
 (defn ^{:http {:path "/problems"}}
   problems
