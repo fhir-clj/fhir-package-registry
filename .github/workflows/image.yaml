@@ -6,7 +6,52 @@ on:
       - main
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332 # v4
+        with:
+          submodules: recursive
+
+      # Same Java as the clojure:tools-deps image that builds the jar.
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Clojure CLI
+        uses: DeLaGuardo/setup-clojure@904f30e4c15ed93873427f018aac3de830a2f04a # 13.8.0
+        with:
+          cli: 1.12.6.1673
+
+      - name: Cache Clojure dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.gitlibs
+          key: clojure-deps-${{ hashFiles('deps.edn', 'libs/*/deps.edn') }}
+          restore-keys: clojure-deps-
+
+      # The tests use the container named fhir-registry (pg.docker/ensure-pg) and
+      # create it from the latest postgres image when it is missing. Start it here
+      # from the version production runs, so tests do not depend on what "latest" is.
+      - name: Start Postgres
+        run: |
+          docker run --name fhir-registry -e POSTGRES_PASSWORD=fhir-registry -p 5432:5432 -d postgres:17
+          timeout 60 sh -c 'until docker exec fhir-registry pg_isready -h 127.0.0.1 -U postgres -q; do sleep 1; done'
+
+      - name: Run tests
+        run: clojure -M:test
+
   build_image_and_push:
+    needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: read
