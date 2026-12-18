@@ -64,7 +64,15 @@
     return target && target !== document.body ? target : null;
   }
 
+  // A preload (see below) is a request htmx starts and the preload extension cancels
+  // right after this event, to send it quietly: no progress, no afterRequest.
+  function isPreload(evt) {
+    var config = evt.detail && evt.detail.requestConfig;
+    return !!(config && config.headers && config.headers['HX-Preloaded'] === 'true');
+  }
+
   document.addEventListener('htmx:beforeRequest', function (evt) {
+    if (isPreload(evt)) return;
     startProgress();
     var target = busyTarget(evt);
     if (target) target.setAttribute('aria-busy', 'true');
@@ -132,6 +140,27 @@
     var bar = progress();
     if (bar) bar.classList.remove('is-loading', 'is-done');
     document.querySelectorAll('[aria-busy]').forEach(function (el) { el.removeAttribute('aria-busy'); });
+  });
+
+  // Links to our own pages start loading when the pointer rests on them for 100 ms (or
+  // on touch), so the page is on its way before the click. The server lets the browser
+  // keep htmx responses for a minute, and the click is answered from that cache.
+  // Downloads, new tabs and other sites are left alone.
+  function preloadable(a) {
+    var href = a.getAttribute('href') || '';
+    if (a.hasAttribute('preload') || href === '' || href.charAt(0) === '#') return false;
+    if (a.target === '_blank' || a.hasAttribute('download') || a.origin !== location.origin) return false;
+    var boost = a.closest('[hx-boost]');
+    return !!boost && boost.getAttribute('hx-boost') === 'true';
+  }
+
+  // Runs before the preload extension sees the same event, which then picks the links up.
+  document.addEventListener('htmx:afterProcessNode', function (evt) {
+    var root = evt.target;
+    if (!root || !root.querySelectorAll) return;
+    var links = Array.from(root.querySelectorAll('a[href]'));
+    if (root.matches && root.matches('a[href]')) links.push(root);
+    links.forEach(function (a) { if (preloadable(a)) a.setAttribute('preload', 'mouseover'); });
   });
 
   // "/" focuses the page search, like most registries.

@@ -9,6 +9,7 @@
    [uui]
    [uui.heroicons :as ico]
    [fhir.registry.ui :as ui]
+   [fhir.registry.response]
    [clojure.java.io :as io]
    [clojure.string :as str]
    [clojure.set]
@@ -1186,6 +1187,7 @@ limit 1000
   (pg/migrate-prepare context)
   (pg/migrate-up context)
   (http/register-ns-endpoints context current-ns)
+  (http/register-response-hook context {:fn #'fhir.registry.response/hook})
   {})
 
 (comment

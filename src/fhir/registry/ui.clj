@@ -34,7 +34,7 @@
   "Files under resources/public that pages load from /assets/<version>/. The
   version is a hash of their content, so browsers may cache these URLs forever.
   The stylesheet refers to the fonts by relative URL, so they share its version."
-  ["app.build.css" "app.js" "htmx.min.js"
+  ["app.build.css" "app.js" "htmx.min.js" "htmx-ext-preload.min.js"
    "fonts/inter-latin.woff2" "fonts/inter-latin-ext.woff2" "fonts/inter-cyrillic.woff2"
    "fonts/jetbrains-mono-latin.woff2" "fonts/jetbrains-mono-latin-ext.woff2"
    "fonts/jetbrains-mono-cyrillic.woff2"])
@@ -220,8 +220,9 @@
     [:link {:rel "preload" :href (asset-url "fonts/inter-latin.woff2") :as "font" :type "font/woff2" :crossorigin "anonymous"}]
     [:link {:rel "stylesheet" :href (asset-url "app.build.css")}]
     [:script {:src (asset-url "htmx.min.js")}]
+    [:script {:src (asset-url "htmx-ext-preload.min.js")}]
     [:script {:src (asset-url "app.js")}]]
-   [:body {:hx-boost "true"}
+   [:body {:hx-boost "true" :hx-ext "preload"}
     [:a {:href "#main"
          :class "sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-2 focus:z-50 focus:rounded-md focus:bg-bg-primary focus:px-3 focus:py-2 focus:shadow-dropdown"}
      "Skip to content"]
