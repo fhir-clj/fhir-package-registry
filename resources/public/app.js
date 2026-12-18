@@ -1,59 +1,157 @@
-var  tabs = {};
-function open_tab(id, cmp_id) {
-  var cur = tabs[cmp_id];
-  //console.log('open-tab', id,cur)
-  if( cur == id) { return; }
-  var new_tab = document.getElementById(id);
-  new_tab.style.display = 'block';
-  var new_tab_node = document.getElementById('tab-' + id);
-  //console.log('?', 'tab-' + id, new_tab_node);
-  new_tab_node.classList.add('border-sky-500');
-  new_tab_node.classList.remove('border-transparent');
-  var old_tab = document.getElementById(cur);
-  old_tab.style.display = 'none';
-  var old_tab_node = document.getElementById('tab-' + cur )
-  old_tab_node.classList.remove('border-sky-500')
-  old_tab_node.classList.add('border-transparent');
-  tabs[cmp_id] = id;
-}
+// FHIR Package Registry — client behaviour.
+//
+// The app is server-rendered and navigates through htmx. Everything here exists to
+// make the state of a request visible: a top progress bar while anything is in flight,
+// a dimmed region while it is being replaced, and a toast when a request fails.
 
-function filterByClass(cls, event) {
-  const searchTerm = event.target.value.trim().toLowerCase();
-  const searchable = document.getElementsByClassName(cls);
-  Array.from(searchable).forEach(element => {
-    element.style.display = 'block';
-  });
-  Array.from(searchable).forEach(element => {
-    const hasMatch = element.textContent.toLowerCase().indexOf(searchTerm) >= 0
-    element.style.display = hasMatch ? 'block' : 'none';
-  });
-}
+(function () {
+  'use strict';
 
-function $(x) { return document.getElementById(x); }
+  var inFlight = 0;
+  var doneTimer = null;
 
+  function progress() { return document.getElementById('progress'); }
 
-document.addEventListener('keydown', (e) => {
-    if(e.key === 'm' && (event.metaKey || e.ctrlKey))  {
-        e.preventDefault();
-        document.getElementById('main-menu').showModal();
+  function startProgress() {
+    var bar = progress();
+    if (!bar) return;
+    clearTimeout(doneTimer);
+    if (inFlight++ > 0) return;
+    bar.classList.remove('is-done', 'is-loading');
+    void bar.offsetWidth; // restart the width transition from zero
+    bar.classList.add('is-loading');
+  }
+
+  function stopProgress() {
+    var bar = progress();
+    if (!bar) return;
+    inFlight = Math.max(0, inFlight - 1);
+    if (inFlight > 0) return;
+    bar.classList.remove('is-loading');
+    bar.classList.add('is-done');
+    doneTimer = setTimeout(function () { bar.classList.remove('is-done'); }, 450);
+  }
+
+  function toast(message, detail) {
+    var host = document.getElementById('toasts');
+    if (!host) return;
+    var el = document.createElement('div');
+    el.className = 'toast pointer-events-auto flex w-80 items-start gap-3 rounded-md border ' +
+      'border-border-error-secondary bg-bg-primary p-3 shadow-dropdown';
+    el.setAttribute('role', 'alert');
+    var dot = document.createElement('span');
+    dot.className = 'mt-1.5 size-2 shrink-0 rounded-full bg-dot-error';
+    var body = document.createElement('div');
+    body.className = 'min-w-0 flex-1';
+    var title = document.createElement('div');
+    title.className = 'typo-ui-label text-text-primary';
+    title.textContent = message;
+    body.appendChild(title);
+    if (detail) {
+      var sub = document.createElement('div');
+      sub.className = 'typo-ui-caption mt-0.5 break-words text-text-secondary';
+      sub.textContent = detail;
+      body.appendChild(sub);
     }
-});
+    el.appendChild(dot);
+    el.appendChild(body);
+    host.appendChild(el);
+    setTimeout(function () { el.remove(); }, 6000);
+  }
 
-// TODO: move to uui
-function lazyscript(glob, url, f) {
-    // console.log('check', glob, window[glob])
-    if(!window[glob]) {
-        const script = document.createElement('script');
-        script.src = url;
-        document.head.appendChild(script);
-        script.onload = ()=> { f()}
-    } else {
-        f()
+  function busyTarget(evt) {
+    var target = evt.detail && evt.detail.target;
+    return target && target !== document.body ? target : null;
+  }
+
+  document.addEventListener('htmx:beforeRequest', function (evt) {
+    startProgress();
+    var target = busyTarget(evt);
+    if (target) target.setAttribute('aria-busy', 'true');
+  });
+
+  document.addEventListener('htmx:afterRequest', function (evt) {
+    stopProgress();
+    var target = busyTarget(evt);
+    if (target) target.removeAttribute('aria-busy');
+  });
+
+  function sortedQuery(pairs) {
+    return pairs.map(function (p) { return p[0] + '=' + p[1]; }).sort().join('&');
+  }
+
+  document.addEventListener('htmx:configRequest', function (evt) {
+    var params = evt.detail.parameters;
+    if (!params || evt.detail.verb !== 'get') return;
+
+    // Drop empty form fields so pushed URLs stay clean (/canonicals?search=foo, not &resource-type=).
+    Object.keys(params).forEach(function (key) {
+      if (params[key] === '') delete params[key];
+    });
+
+    // A search whose results are already on screen is not sent again. Search forms push
+    // their URL, so "already on screen" means "same path and query as the address bar".
+    // This catches the queued request that fires after typing has already been answered.
+    var elt = evt.detail.elt;
+    if (elt && elt.getAttribute && elt.getAttribute('role') === 'search' &&
+        evt.detail.path === location.pathname) {
+      var wanted = sortedQuery(Object.keys(params).map(function (k) { return [k, String(params[k])]; }));
+      var shown = sortedQuery(Array.from(new URLSearchParams(location.search).entries()));
+      if (wanted === shown) evt.preventDefault();
     }
-}
+  });
 
-function copyCode(id, markid) {
-    navigator.clipboard.writeText($(id).innerText)
-    $(markid).classList.remove('hidden');
-    setTimeout(()=> { $(markid).classList.add('hidden') }, 3000)
-}
+  // A failed page navigation still shows the server's error page instead of doing nothing.
+  document.addEventListener('htmx:beforeSwap', function (evt) {
+    var xhr = evt.detail.xhr;
+    if (!xhr || xhr.status < 400) return;
+    var isHtml = (xhr.getResponseHeader('content-type') || '').indexOf('text/html') >= 0;
+    var isPage = evt.detail.target === document.body;
+    if (isHtml && isPage) {
+      evt.detail.shouldSwap = true;
+      evt.detail.isError = false;
+    }
+  });
+
+  document.addEventListener('htmx:responseError', function (evt) {
+    var xhr = evt.detail.xhr;
+    toast('Request failed', (xhr.status || '') + ' ' + (xhr.statusText || '') + ' — ' +
+      (evt.detail.pathInfo ? evt.detail.pathInfo.requestPath : ''));
+  });
+
+  document.addEventListener('htmx:sendError', function () {
+    toast('Network error', 'The server could not be reached. Check your connection and try again.');
+  });
+
+  document.addEventListener('htmx:timeout', function () {
+    toast('Request timed out', 'The server took too long to respond.');
+  });
+
+  document.addEventListener('htmx:historyRestore', function () {
+    inFlight = 0;
+    var bar = progress();
+    if (bar) bar.classList.remove('is-loading', 'is-done');
+    document.querySelectorAll('[aria-busy]').forEach(function (el) { el.removeAttribute('aria-busy'); });
+  });
+
+  // "/" focuses the page search, like most registries.
+  document.addEventListener('keydown', function (evt) {
+    if (evt.key !== '/' || evt.metaKey || evt.ctrlKey || evt.altKey) return;
+    var tag = (evt.target.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || evt.target.isContentEditable) return;
+    var input = document.querySelector('input[type="search"]');
+    if (input) { evt.preventDefault(); input.focus(); input.select(); }
+  });
+
+  // Copy the text of #id; the button flips to a confirmation for two seconds.
+  window.copyCode = function (id, button) {
+    var source = document.getElementById(id);
+    if (!source || !navigator.clipboard) return;
+    navigator.clipboard.writeText(source.innerText).then(function () {
+      button.setAttribute('data-copied', 'true');
+      setTimeout(function () { button.removeAttribute('data-copied'); }, 2000);
+    }, function () {
+      toast('Copy failed', 'Your browser blocked clipboard access.');
+    });
+  };
+})();

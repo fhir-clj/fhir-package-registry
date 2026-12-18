@@ -1,18 +1,412 @@
-@import "tailwindcss";
-@import "../../libs/http/resources/public/uui.css";
+/* FHIR Package Registry — design system.
+ *
+ * Tokens, type scale and component conventions are ported from the Health Samurai
+ * site design system (health-samurai-io: src/styles/tailwind.css + src/components/ui).
+ *
+ * Rules of the road:
+ *   - Views consume SEMANTIC tokens only (text-text-primary, bg-bg-secondary,
+ *     border-border-secondary, text-primary …). Raw palette steps (red-500, blue-700)
+ *     belong in this file, where they are mapped to a meaning.
+ *   - Typography comes from the .typo-* classes below; do not compose ad-hoc mashups.
+ *   - Components live in src/fhir/registry/ui.clj — never hand-roll a button/badge/table.
+ */
+@import "tailwindcss" source(none);
+@source "../../src";
+@source "./app.js";
 
+/* ── Fonts (self-hosted, OFL) ─────────────────────────────────────────────── */
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 400 900;
+  font-display: swap;
+  src: url(/static/fonts/inter-latin.woff2) format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 400 900;
+  font-display: swap;
+  src: url(/static/fonts/inter-latin-ext.woff2) format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 400 900;
+  font-display: swap;
+  src: url(/static/fonts/inter-cyrillic.woff2) format("woff2");
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400 500;
+  font-display: swap;
+  src: url(/static/fonts/jetbrains-mono-latin.woff2) format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400 500;
+  font-display: swap;
+  src: url(/static/fonts/jetbrains-mono-latin-ext.woff2) format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400 500;
+  font-display: swap;
+  src: url(/static/fonts/jetbrains-mono-cyrillic.woff2) format("woff2");
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+/* Fallback metrics so the swap to Inter does not shift the layout. */
+@font-face {
+  font-family: "Inter Fallback";
+  src: local("Arial");
+  size-adjust: 100%;
+  ascent-override: 90%;
+  descent-override: 22%;
+  line-gap-override: 0%;
+}
+
+/* ── Tokens ───────────────────────────────────────────────────────────────── */
 @theme {
-    --font-display: "Satoshi", "sans-serif";
+  --radius: 6px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+
+  --font-sans: "Inter", "Inter Fallback", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, Menlo, Monaco, monospace;
+
+  /* Raw palette — only referenced by the semantic tokens below. */
+  --color-neutral-50: #f8f9fa;
+  --color-neutral-100: #f4f5f6;
+  --color-neutral-200: #ebecee;
+  --color-neutral-300: #ccced3;
+  --color-neutral-400: #98a1ae;
+  --color-neutral-500: #717684;
+  --color-neutral-600: #4a5565;
+  --color-neutral-700: #364153;
+  --color-neutral-800: #1e2938;
+  --color-neutral-900: #1d2331;
+  --color-neutral-950: #030712;
+
+  --color-brand-50: #fef7f6;
+  --color-brand-100: #fdedea;
+  --color-brand-200: #f9cac3;
+  --color-brand-300: #f4a499;
+  --color-brand-400: #ef7767;
+  --color-brand-500: #ea4a35;
+  --color-brand-600: #d72710;
+  --color-brand-700: #c31a03;
+
+  --color-red-50: #fef9f9;
+  --color-red-100: #fff6f5;
+  --color-red-200: #fdedea;
+  --color-red-300: #f4a499;
+  --color-red-400: #ea4a35;
+  --color-red-500: #e03419;
+  --color-red-600: #d7270f;
+  --color-red-700: #c31b03;
+
+  --color-blue-50: #f9fbfe;
+  --color-blue-100: #f4f8fc;
+  --color-blue-200: #e9f2fc;
+  --color-blue-300: #d0e2f8;
+  --color-blue-400: #a7c9f3;
+  --color-blue-500: #2378e1;
+  --color-blue-600: #045ac3;
+  --color-blue-700: #014391;
+
+  --color-green-50: #fbfdf8;
+  --color-green-100: #f8fbf3;
+  --color-green-200: #f1f8e6;
+  --color-green-300: #e3efcb;
+  --color-green-400: #c9e19b;
+  --color-green-500: #78b506;
+  --color-green-600: #558300;
+  --color-green-700: #334e02;
+
+  --color-yellow-50: #fffdf2;
+  --color-yellow-100: #fffbe5;
+  --color-yellow-200: #fff9d9;
+  --color-yellow-300: #fff4bf;
+  --color-yellow-400: #ffea80;
+  --color-yellow-500: #ffd400;
+  --color-yellow-600: #dfa400;
+  --color-yellow-700: #855600;
+
+  /* Brand */
+  --color-primary: #ea4a35;
+  --color-primary-dark: #da3a25;
+  --color-primary-light: #fef7f6;
+
+  /* Text */
+  --color-text-primary: var(--color-neutral-900);
+  --color-text-secondary: var(--color-neutral-500);
+  --color-text-tertiary: var(--color-neutral-400);
+  --color-text-disabled: var(--color-neutral-300);
+  --color-text-link: var(--color-blue-500);
+  --color-text-link_hover: var(--color-blue-700);
+  /* brand-500 fails WCAG AA on white (3.8:1); brand-600 passes (5.0:1). */
+  --color-text-brand-primary: var(--color-brand-600);
+
+  /* Foreground (icons, strong secondary text) */
+  --color-fg-primary: var(--color-neutral-900);
+  --color-fg-secondary: var(--color-neutral-700);
+  --color-fg-tertiary: var(--color-neutral-500);
+  --color-fg-disabled: var(--color-neutral-300);
+
+  /* Surfaces */
+  --color-bg-primary: #ffffff;
+  --color-bg-secondary: var(--color-neutral-50);
+  --color-bg-tertiary: var(--color-neutral-100);
+  --color-bg-quaternary: var(--color-neutral-200);
+  --color-bg-brand-primary: var(--color-brand-50);
+  --color-bg-inverse: var(--color-neutral-900);
+
+  /* Borders */
+  --color-border-primary: var(--color-neutral-300);
+  --color-border-primary_hover: var(--color-neutral-400);
+  --color-border-secondary: var(--color-neutral-200);
+  --color-border-brand: var(--color-brand-500);
+
+  /* Status — soft pill = tinted bg + dark text + light border */
+  --color-bg-error-primary: var(--color-red-50);
+  --color-bg-success-primary: var(--color-green-50);
+  --color-bg-warning-primary: var(--color-yellow-50);
+  --color-bg-info-primary: var(--color-blue-100);
+  --color-text-error-primary: var(--color-red-500);
+  --color-text-error-secondary: var(--color-red-700);
+  --color-text-success-secondary: var(--color-green-700);
+  --color-text-warning-secondary: var(--color-yellow-700);
+  --color-text-info-secondary: var(--color-blue-700);
+  --color-border-error-secondary: var(--color-red-300);
+  --color-border-success-secondary: var(--color-green-400);
+  --color-border-warning-secondary: var(--color-yellow-400);
+  --color-border-info-secondary: var(--color-blue-300);
+  --color-dot-error: var(--color-red-400);
+  --color-dot-warning: var(--color-yellow-500);
+  --color-dot-success: var(--color-green-500);
+
+  /* Code */
+  --color-code-bg: var(--color-neutral-50);
+  --color-code-key: var(--color-neutral-900);
+  --color-code-string: var(--color-green-600);
+  --color-code-number: var(--color-blue-600);
+  --color-code-literal: var(--color-brand-600);
+  --color-code-punct: var(--color-neutral-400);
+
+  --shadow-dropdown: 0px 10px 15px -3px rgba(0, 0, 0, 0.1), 0px 4px 6px -2px rgba(0, 0, 0, 0.05);
 }
 
-h1 {
-    @apply text-2xl/8 font-semibold text-zinc-950;
+@layer utilities {
+  /* Brand text always uses the accessible step. */
+  .text-primary {
+    color: var(--color-text-brand-primary);
+  }
 }
 
-h2 {
-    @apply text-lg my-2 flex items-baseline space-x-4;
+/* ── Base ─────────────────────────────────────────────────────────────────── */
+@layer base {
+  html {
+    color-scheme: light;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    scrollbar-gutter: stable;
+  }
+
+  body {
+    @apply bg-bg-primary font-sans text-text-primary;
+    font-size: 14px;
+    line-height: 20px;
+    font-feature-settings: "kern" 1, "liga" 1;
+  }
+
+  /* Code must show exactly what will be pasted: no `--` → `—` ligatures. */
+  code,
+  pre,
+  kbd,
+  samp,
+  .font-mono {
+    font-variant-ligatures: none;
+    font-feature-settings: "liga" 0, "calt" 0;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: var(--color-brand-100);
+  }
+
+  [hidden] {
+    display: none !important;
+  }
 }
 
-.hidden {
-    display: none;
+/* ── Typography ───────────────────────────────────────────────────────────── */
+/* In the components layer so a utility on the same element (font-mono, font-medium) can refine it. */
+@layer components {
+.typo-page-title {
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 32px;
+  letter-spacing: -0.96px;
+}
+
+.typo-section-title {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 24px;
+  letter-spacing: -0.36px;
+}
+
+.typo-ui-title {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+  letter-spacing: -0.15px;
+}
+
+.typo-body16 {
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 24px;
+  letter-spacing: -0.36px;
+}
+
+.typo-body14 {
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 20px;
+}
+
+.typo-ui-caption {
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 16px;
+}
+
+.typo-ui-label {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+}
+
+/* Small mono uppercase label: table headers, section overlines. */
+.typo-eyebrow {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.typo-code {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 20px;
+}
+}
+
+/* ── Loading feedback ─────────────────────────────────────────────────────── */
+/* Top progress bar: driven by app.js on every htmx request (navigation, tabs, search). */
+#progress {
+  position: fixed;
+  inset: 0 0 auto 0;
+  z-index: 100;
+  height: 2px;
+  pointer-events: none;
+  opacity: 0;
+}
+#progress > div {
+  height: 100%;
+  width: 0;
+  background: var(--color-primary);
+  box-shadow: 0 0 8px var(--color-brand-400);
+}
+#progress.is-loading {
+  opacity: 1;
+}
+#progress.is-loading > div {
+  width: 90%;
+  transition: width 8s cubic-bezier(0.1, 0.7, 0.1, 1);
+}
+#progress.is-done {
+  opacity: 0;
+  transition: opacity 0.25s ease 0.15s;
+}
+#progress.is-done > div {
+  width: 100%;
+  transition: width 0.15s ease-out;
+}
+
+/* A region that is being re-fetched dims instead of silently going stale. */
+[aria-busy="true"] {
+  opacity: 0.45;
+  pointer-events: none;
+  transition: opacity 0.15s ease 0.12s;
+}
+
+/* Inline spinners (search field, buttons) appear while their form is in flight. */
+.htmx-indicator {
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.htmx-request .htmx-indicator,
+.htmx-request.htmx-indicator {
+  opacity: 1;
+}
+.htmx-request .hide-on-request {
+  opacity: 0;
+}
+
+/* ── Code blocks ──────────────────────────────────────────────────────────── */
+.code {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--color-fg-secondary);
+  /* Wrap instead of scrolling sideways: FHIR descriptions are single very long strings. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+}
+.code .k { color: var(--color-code-key); font-weight: 500; }
+.code .s { color: var(--color-code-string); }
+.code .n { color: var(--color-code-number); }
+.code .l { color: var(--color-code-literal); }
+.code .p { color: var(--color-code-punct); }
+
+/* ── Compare view ─────────────────────────────────────────────────────────── */
+.only-diff [data-same] {
+  display: none;
+}
+
+/* ── Toasts ───────────────────────────────────────────────────────────────── */
+.toast {
+  animation: toast-in 0.2s ease-out;
+}
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }
