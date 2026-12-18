@@ -235,6 +235,120 @@
     (finally
       (delete-fixture!))))
 
+(def large-id "00000000-0000-0000-0000-000000000002")
+
+(defn html-of [resp]
+  (is (= 200 (:status resp)))
+  (is (str/includes? (get-in resp [:headers "content-type"]) "text/html"))
+  (:body resp))
+
+(deftest show-canonical-large-resource-test
+  (let [concepts (vec (for [i (range 12000)]
+                        {:code (format "C%06d" i) :display (str "Concept number " i)}))
+        large    (assoc test-resource
+                        :id large-id
+                        :resourceType "CodeSystem"
+                        :url "http://test.example.com/CodeSystem/Large"
+                        :name "LargeCodeSystem"
+                        :concept concepts)
+        delete!  #(pg/execute! *context* {:sql ["delete from fhir_packages.canonical where id in (?, ?)" test-id large-id]})]
+    (try
+      (delete!)
+      (pg.repo/upsert *context* {:table "fhir_packages.canonical" :resource test-resource})
+      (pg.repo/upsert *context* {:table "fhir_packages.canonical" :resource large})
+
+      (testing "the fixture is over the limit and the small one is under it"
+        (is (> (registry/canonical-size *context* large-id) registry/max-rendered-resource-bytes))
+        (is (< (registry/canonical-size *context* test-id) registry/max-rendered-resource-bytes))
+        (is (nil? (registry/canonical-size *context* "00000000-0000-0000-0000-deadbeef0000"))))
+
+      (testing "a small resource is rendered in the page"
+        (let [html (html-of (registry/show-canonical *context* {:route-params {:id test-id}}))]
+          (is (str/includes? html "Test fixture resource"))
+          (is (not (str/includes? html "too large to show")))))
+
+      (testing "a large resource is replaced by a notice with its size"
+        (let [resp (registry/show-canonical *context* {:route-params {:id large-id}})
+              html (html-of resp)]
+          (is (str/includes? html "too large to show"))
+          (is (re-find #"Its JSON is about \d+ KB\. Resources over 512 KB" html))
+          (is (not (str/includes? html "C011999")) "the body of the resource is not in the page")
+          (is (< (count html) 100000))
+          (testing "and the page still says what the resource is"
+            (is (str/includes? html "LargeCodeSystem"))
+            (is (str/includes? html "http://test.example.com/CodeSystem/Large"))
+            (is (str/includes? html "test.pkg")))
+          (testing "and offers the JSON through a form, not a link"
+            (is (re-find #"<form[^>]*action=\"/canonicals/00000000-0000-0000-0000-000000000002\"" html))
+            (is (str/includes? html "name=\"_format\""))
+            (is (not (str/includes? html "_format=json"))))))
+
+      (testing "no tab of a large resource reads it whole"
+        (let [read pg.repo/read]
+          (with-redefs [pg.repo/read (fn [ctx opts]
+                                       (if (= large-id (get-in opts [:match :id]))
+                                         (throw (ex-info "the large resource was read whole" opts))
+                                         (read ctx opts)))]
+            (doseq [tab [nil "JSON" "FHIR Schema"]]
+              (let [html (html-of (registry/show-canonical *context* {:route-params {:id large-id}
+                                                                     :query-params {:tab tab}}))]
+                (is (str/includes? html "too large to show") (str "tab " tab))))
+            (let [html (html-of (registry/show-canonical *context* {:route-params {:id large-id}
+                                                                   :query-params {:tab "Other Versions"}}))]
+              (is (str/includes? html "Compare selected"))
+              (is (not (str/includes? html "too large to show")))))))
+
+      (testing "the JSON API still returns a large resource whole"
+        (let [resp (registry/show-canonical *context* {:route-params {:id large-id}
+                                                       :query-params {:_format "json"}})]
+          (is (= 200 (:status resp)))
+          (is (= 12000 (count (get-in resp [:body :concept]))))))
+
+      (testing "an unknown id is still a 404 page"
+        (is (= 404 (:status (registry/show-canonical *context* {:route-params {:id "00000000-0000-0000-0000-deadbeef0000"}})))))
+
+      (finally
+        (delete!)))))
+
+(deftest show-canonical-large-structure-definition-test
+  (let [element  (fn [i] {:id (str "Patient.extension:e" i) :path "Patient.extension"
+                          :short (str "Snapshot element " i " " (apply str (repeat 200 "x")))})
+        large-sd (assoc test-resource
+                        :id large-id
+                        :url "http://test.example.com/StructureDefinition/LargePatient"
+                        :name "LargePatient"
+                        :type "Patient"
+                        :derivation "constraint"
+                        :baseDefinition "http://hl7.org/fhir/StructureDefinition/Patient"
+                        :snapshot {:element (mapv element (range 2500))}
+                        :differential {:element [{:id "Patient" :path "Patient"}
+                                                 {:id "Patient.birthDate" :path "Patient.birthDate" :min 1}]})
+        delete!  #(pg/execute! *context* {:sql ["delete from fhir_packages.canonical where id = ?" large-id]})
+        tab      (fn [tab] (html-of (registry/show-canonical *context* {:route-params {:id large-id}
+                                                                       :query-params {:tab tab}})))]
+    (try
+      (delete!)
+      (pg.repo/upsert *context* {:table "fhir_packages.canonical" :resource large-sd})
+      (let [size (registry/canonical-size *context* large-id)]
+        (is (< registry/max-rendered-resource-bytes size registry/max-translated-resource-bytes)))
+
+      (testing "its JSON is replaced by the notice"
+        (is (str/includes? (tab "JSON") "too large to show")))
+
+      (testing "its FHIR Schema is still shown: it is built from the small differential"
+        (let [html (tab "FHIR Schema")]
+          (is (not (str/includes? html "too large to show")))
+          (is (str/includes? html "birthDate"))
+          (is (not (str/includes? html "Snapshot element")))
+          (is (< (count html) 100000))))
+
+      (testing "over the limit of that tab the notice names that limit"
+        (with-redefs [registry/max-translated-resource-bytes registry/max-rendered-resource-bytes]
+          (is (str/includes? (tab "FHIR Schema") "too large to show"))))
+
+      (finally
+        (delete!)))))
+
 (deftest robots-txt-test
   (let [resp (registry/robots *context* {})
         body (:body resp)
@@ -246,6 +360,7 @@
       (is (re-find #"(?m)^User-agent: \*$" common))
       (is (re-find #"(?m)^Disallow: /\*\?tab=$" common))
       (is (re-find #"(?m)^Disallow: /canonicals/compare$" common))
+      (is (re-find #"(?m)^Disallow: /\*_format=$" common))
       (is (re-find #"(?m)^Crawl-delay: 1$" common)))
 
     (testing "resource and package pages stay open for all crawlers"

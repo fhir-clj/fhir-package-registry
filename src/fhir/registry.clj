@@ -764,10 +764,57 @@ limit 1000
   (when-not (str/blank? status)
     (ui/badge (case status "active" :success "draft" :warning "retired" :error :gray) status)))
 
+;; The page turns a resource into highlighted HTML in memory, and that takes many
+;; times the size of its JSON. A 32 MB ValueSet used up the whole heap and got the
+;; production pod killed. The limit is picked for a 512 MB heap: four concurrent
+;; renders of 0.5 MB of JSON fit with room to spare, of 2 MB they do not. The server
+;; does not cap concurrency, so this lowers the risk and does not remove it.
+(def max-rendered-resource-bytes (* 512 1024))
+
+;; FHIR Schema is built from the differential of a StructureDefinition and stays small
+;; when the snapshot is large, so that tab only pays for reading the resource.
+;; Checked with a 4.5 MB StructureDefinition, four requests at once, on a 512 MB heap.
+(def max-translated-resource-bytes (* 5 1024 1024))
+
+(defn canonical-size
+  "Size in bytes of the JSON stored for a canonical; nil when there is no such canonical.
+  Asked before the resource is read, so that a huge one never reaches the heap."
+  [context id]
+  (-> (pg/execute! context {:sql ["select coalesce(octet_length(resource::text), 0) as size from fhir_packages.canonical where id = ?" id]})
+      first
+      :size))
+
+(defn canonical-summary
+  "A canonical without its body: the columns the page shows around the resource."
+  [context id]
+  (first (pg/execute! context {:sql ["select id, \"resourceType\", url, version, name, title, status, package_name, package_version, _filename from fhir_packages.canonical where id = ?" id]})))
+
+(defn format-size [bytes]
+  (if (< bytes (* 1024 1024))
+    (String/format java.util.Locale/US "%.0f KB" (object-array [(/ bytes 1024.0)]))
+    (String/format java.util.Locale/US "%.1f MB" (object-array [(/ bytes 1024.0 1024.0)]))))
+
+(defn resource-too-large
+  "Shown in place of a resource that is over `limit` bytes, too large to render.
+  The JSON is offered through a form, not a link: crawlers follow every link on
+  the page, and each such request loads the whole resource."
+  [canonical size limit]
+  (ui/alert
+   :info "This resource is too large to show on the page"
+   [:p "Its JSON is about " (format-size size) ". Resources over "
+    (format-size limit) " are not rendered here."]
+   [:form {:action (str "/canonicals/" (:id canonical)) :method "get" :hx-boost "false" :class "mt-3"}
+    [:input {:type "hidden" :name "_format" :value "json"}]
+    (ui/button :secondary {:type "submit"} (ico/document-arrow-down "size-4" :sm) "Open as JSON")]))
+
 (defn ^{:http {:path "/canonicals/:id"}}
   show-canonical
   [context {{id :id} :route-params :as request}]
-  (let [canonical (pg.repo/read context {:table :fhir_packages.canonical :match {:id id}})]
+  (let [size       (when-not (json? request) (canonical-size context id))
+        too-large? (boolean (and size (> size max-rendered-resource-bytes)))
+        canonical  (if too-large?
+                     (canonical-summary context id)
+                     (pg.repo/read context {:table :fhir_packages.canonical :match {:id id}}))]
     (cond
       (and (nil? canonical) (json? request))
       {:status 404}
@@ -784,12 +831,29 @@ limit 1000
 
       :else
       (let [resource  (dissoc canonical :package_name :package_version :_filename)
+            notice    (fn [limit] #(resource-too-large canonical size limit))
+            schema    (fn [structure-definition]
+                        (ui/yaml-block (fhir.schema.translate/translate structure-definition)
+                                       {:title "FHIR Schema" :first-keys [:url :name :type :kind :derivation :base :version]}))
             tabs-view (ui/tabs request
                                [{:key "JSON" :label "JSON"
-                                 :view #(ui/json-block resource {:title (or (:_filename canonical) "JSON") :first-keys canonical-json-keys})}
+                                 :view (if too-large?
+                                         (notice max-rendered-resource-bytes)
+                                         #(ui/json-block resource {:title (or (:_filename canonical) "JSON") :first-keys canonical-json-keys}))}
                                 {:key "FHIR Schema" :label "FHIR Schema"
-                                 :view #(ui/yaml-block (fhir.schema.translate/translate canonical)
-                                                       {:title "FHIR Schema" :first-keys [:url :name :type :kind :derivation :base :version]})}
+                                 :view (cond
+                                         (not too-large?)
+                                         #(schema canonical)
+
+                                         (not= "StructureDefinition" (:resourceType canonical))
+                                         (notice max-rendered-resource-bytes)
+
+                                         (> size max-translated-resource-bytes)
+                                         (notice max-translated-resource-bytes)
+
+                                         ;; only this tab reads a large resource, and only when it is opened
+                                         :else
+                                         #(schema (pg.repo/read context {:table :fhir_packages.canonical :match {:id id}})))}
                                 {:key "Other Versions" :label "Other versions"
                                  :view #(other-canonical-versions context canonical)}])]
         (if (= "tab" (ui/hx-target request))
@@ -981,6 +1045,7 @@ limit 1000
    ["User-agent: *"
     "Disallow: /*?tab="
     "Disallow: /canonicals/compare"
+    "Disallow: /*_format="
     "Crawl-delay: 1"
     ""
     "User-agent: MJ12bot"
