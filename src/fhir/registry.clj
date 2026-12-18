@@ -414,7 +414,7 @@ select id, url, version, _filename, \"resourceType\"
 from fhir_packages.canonical
 where package_name = ? and package_version = ? "
                                            (when pattern "and url || '|' || coalesce(version,package_version) ilike ? ")
-                                           "order by \"resourceType\", _filename limit ? offset ?")
+                                           "order by \"resourceType\", _filename, id limit ? offset ?")
                                       (:name package) (:version package)]
                                      (when pattern [pattern])
                                      [(inc page-size) (* (dec page) page-size)]))})))
@@ -722,7 +722,7 @@ limit 1000
 
 
 (defn canonical-versions [context canonical]
-  (pg/execute! context {:sql ["select id, url, version,  package_name, package_version, version from fhir_packages.canonical where url = ?  order by version, package_name desc limit 100" (:url canonical)]}))
+  (pg/execute! context {:sql ["select id, url, version, package_name, package_version from fhir_packages.canonical where url = ? order by version, package_name desc, id limit 100" (:url canonical)]}))
 
 (defn other-canonical-versions [context canonical]
   (let [versions (->> (canonical-versions context canonical)

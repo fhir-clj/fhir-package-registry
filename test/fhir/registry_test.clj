@@ -256,3 +256,57 @@
       (doseq [bot ["MJ12bot" "AhrefsBot" "DotBot" "SERankingBacklinksBot" "SemrushBot"]]
         (is (re-find (re-pattern (str "(?m)^User-agent: " bot "$")) seo)))
       (is (re-find #"(?m)^Disallow: /$" seo)))))
+
+(defn hiccup-strings
+  "All strings in a hiccup tree, in document order."
+  [node]
+  (cond
+    (string? node) [node]
+    (map? node) []
+    (or (vector? node) (seq? node)) (mapcat hiccup-strings node)
+    :else []))
+
+(def order-pkg "test.pkg.order")
+(def order-url "http://test.example.com/StructureDefinition/Ordered")
+
+(defn delete-order-fixtures! []
+  (pg/execute! *context* {:sql ["delete from fhir_packages.canonical where package_name = ? or url = ?" order-pkg order-url]}))
+
+(deftest package-canonicals-order-test
+  (try
+    (delete-order-fixtures!)
+    ;; 120 resources inserted in reverse file order, more than the tab's limit of 100
+    (doseq [i (reverse (range 120))]
+      (pg.repo/upsert *context* {:table "fhir_packages.canonical"
+                                 :resource {:id (format "test-order-%03d" i)
+                                            :url (format "http://test.example.com/ValueSet/vs-%03d" i)
+                                            :version "1.0.0"
+                                            :package_name order-pkg :package_version "1.0.0"
+                                            :_filename (format "ValueSet-%03d.json" i)
+                                            :resourceType "ValueSet"}}))
+    (testing "the tab lists the first 100 files by name, not any 100"
+      (let [view (registry/package-canonicals *context* {:query-params {}} {:name order-pkg :version "1.0.0"})
+            files (filter #(re-matches #"ValueSet-\d+\.json" %) (hiccup-strings view))]
+        (is (= (map #(format "ValueSet-%03d.json" %) (range 100)) files))))
+    (testing "search inside the package keeps the order"
+      (let [view (registry/package-canonicals *context* {:query-params {:search "vs-11"}} {:name order-pkg :version "1.0.0"})
+            files (filter #(re-matches #"ValueSet-\d+\.json" %) (hiccup-strings view))]
+        (is (= (map #(format "ValueSet-%03d.json" %) (range 110 120)) files))))
+    (finally
+      (delete-order-fixtures!))))
+
+(deftest other-canonical-versions-order-test
+  (try
+    (delete-order-fixtures!)
+    (doseq [[id version pkg] [["test-ov-1" "2.0.0" "test.pkg.a"]
+                              ["test-ov-2" "1.0.0" "test.pkg.a"]
+                              ["test-ov-3" "1.0.0" "test.pkg.b"]]]
+      (pg.repo/upsert *context* {:table "fhir_packages.canonical"
+                                 :resource {:id id :url order-url :version version
+                                            :package_name pkg :package_version version
+                                            :_filename "Ordered.json" :resourceType "StructureDefinition"}}))
+    (testing "SQL returns versions ascending, then package name descending, as the index stores them"
+      (is (= ["test-ov-3" "test-ov-2" "test-ov-1"]
+             (map :id (registry/canonical-versions *context* {:url order-url})))))
+    (finally
+      (delete-order-fixtures!))))
