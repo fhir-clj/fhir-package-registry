@@ -5,7 +5,8 @@
             [clojure.string :as str]
             [fhir.registry.ndjson]
             [fhir.registry.gcs :as gcs]
-            [fhir.registry.index :as index]))
+            [fhir.registry.index :as index]
+            [fhir.registry.search :as search]))
 
 
 #_(defn load-canonicals [context]
@@ -62,9 +63,16 @@
        (mapv (fn [pkg]
                (try
                  (load-package-canonicals context pkg)
+                 (search/package-loaded! context (:name pkg) (:version pkg))
                  (println :> (pg.repo/upsert context {:table :fhir_packages.import :resource (assoc pkg :resources_loaded true)}))
                  (catch Exception e
-                   (println ::resources-sync-error (.getMessage e))))))))
+                   (println ::resources-sync-error (.getMessage e)))))))
+  ;; Brings the ranked search in line with what was just loaded. On a fresh database this is
+  ;; also what fills it the first time; with nothing new it is one cheap query.
+  (try
+    (search/refresh! context)
+    (catch Exception e
+      (println ::search-refresh-error (.getMessage e)))))
 
 (def missed-canonicals-sql
   "

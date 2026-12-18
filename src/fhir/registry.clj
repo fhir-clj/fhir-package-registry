@@ -22,6 +22,7 @@
    [fhir.registry.index]
    [fhir.schema.translate]
    [fhir.registry.database]
+   [fhir.registry.search :as search]
    [nrepl.server :as nrepl])
   (:import
    [java.util Base64])
@@ -665,10 +666,83 @@ limit 1000
          "StructureMap" "OperationDefinition" "CapabilityStatement" "ImplementationGuide" "Questionnaire"
          "MessageDefinition" "Library" "Measure" "PlanDefinition" "ActivityDefinition"]))
 
-(defn canonicals-results [request found]
+(defn find-canonicals
+  "One page for the HTML list: {:rows … :has-next? … :ranked? … :total …}.
+
+  Ranked search (one row per canonical URL, best first) answers when it can. The plain
+  URL-substring search over every copy stays as the fallback: for queries only it understands,
+  such as “us-core-patient 8.0”, for the exact filters, and while the search table is still empty."
+  [context request]
+  (let [{q :search r-type :resource-type :as params} (:query-params request)
+        page    (current-page request)
+        exact?  (some #(not (str/blank? (get params %))) [:url :version :package-name :package-version])
+        opts    {:q q :resource-type r-type}
+        ranked  (when (and (not exact?) (search/ready? context))
+                  (search/search context (assoc opts :limit page-size :offset (* (dec page) page-size))))
+        total   (:total (first ranked))]
+    (cond
+      (seq ranked)
+      {:rows ranked :ranked? true :total total :has-next? (> total (* page page-size))}
+
+      ;; past the last page of a ranked result: an empty page, not the fallback
+      (and ranked (> page 1) (seq (search/search context (assoc opts :limit 1))))
+      {:rows [] :ranked? true :has-next? false}
+
+      :else
+      (let [found (list-canonicals context request)]
+        {:rows (take page-size found) :has-next? (> (count found) page-size)}))))
+
+(defn canonical-row
+  "A row of the plain search: one copy of a resource, shown by its URL and version."
+  [can]
+  (ui/tr
+   (ui/td (resource-type can))
+   (ui/td [:a {:href (str "/canonicals/" (:id can)) :title (:url can)
+               :class "text-text-link hover:text-text-link_hover hover:underline"}
+           (:url can)
+           [:span {:class "text-text-tertiary"} "|" (or (:version can) (:package_version can))]])
+   (ui/td (package-ref (:package_name can) (:package_version can)))))
+
+(defn concept-label [{:keys [code display]}]
+  (if (str/blank? display) code (str code " — " display)))
+
+(defn matched-concepts
+  "The line that says which concepts of a resource the query matched."
+  [can]
+  (when-let [concepts (seq (:concepts can))]
+    (let [more (- (:concept_hits can) (count concepts))]
+      [:div {:class "typo-ui-caption mt-0.5 truncate text-text-secondary"
+             :title (str/join "\n" (map concept-label concepts))}
+       "Concepts: "
+       (interpose ", " (map (fn [c] [:span {:class "font-mono"} (concept-label c)]) concepts))
+       (when (pos? more) (str " and " (format-count more) " more"))])))
+
+(defn ranked-canonical-row
+  "A row of the ranked search: one canonical URL, shown by its title, with the copy that represents it."
+  [can]
+  (let [label (first (remove str/blank? [(:title can) (:name can)]))
+        href  (str "/canonicals/" (:id can))
+        more  (cond (> (:packages can) 1) (str "and " (dec (:packages can)) " more " (if (= 2 (:packages can)) "package" "packages"))
+                    (> (:copies can) 1)   (str (:copies can) " versions"))]
+    (ui/tr
+     (ui/td (resource-type can))
+     (ui/td {:wrap? true}
+            [:div {:class "min-w-0"}
+             [:a {:href href :title (or label (:url can))
+                  :class "block truncate font-medium text-text-link hover:text-text-link_hover hover:underline"}
+              (or label (:url can))]
+             (when label
+               [:div {:class "typo-ui-caption mt-0.5 truncate font-mono text-text-tertiary" :title (:url can)} (:url can)])
+             (matched-concepts can)])
+     (ui/td {:wrap? true}
+            [:div {:class "min-w-0"}
+             [:div {:class "truncate"} (package-ref (:package_name can) (:package_version can))]
+             (when more
+               [:div {:class "typo-ui-caption mt-0.5 truncate text-text-secondary"} more])]))))
+
+(defn canonicals-results [request {:keys [rows ranked? total has-next?]}]
   (let [{q :search r-type :resource-type} (:query-params request)
-        filtered? (some #(not (str/blank? %)) [q r-type])
-        rows (take page-size found)]
+        filtered? (some #(not (str/blank? %)) [q r-type])]
     [:div#search-results {:class "mt-4"}
      (ui/table
       {:columns [{:label "Type" :class "w-56"} {:label "Canonical"} {:label "Package" :class "w-80"}]
@@ -676,21 +750,15 @@ limit 1000
        :empty (ui/empty-state
                (if filtered?
                  {:title "No canonicals match these filters"
-                  :description "Search matches the canonical URL and version. Try part of the URL, such as “us-core-patient”."
+                  :description "Search matches the name, title, description and canonical URL. Try fewer words, or part of the URL such as “us-core-patient”."
                   :action (ui/button :secondary {:href "/canonicals"} "Clear filters")}
                  {:title "No canonical resources yet"
                   :description "Resources appear here once packages have been indexed."}))}
-      (for [can rows]
-        (ui/tr
-         (ui/td (resource-type can))
-         (ui/td [:a {:href (str "/canonicals/" (:id can)) :title (:url can)
-                     :class "text-text-link hover:text-text-link_hover hover:underline"}
-                 (:url can)
-                 [:span {:class "text-text-tertiary"} "|" (or (:version can) (:package_version can))]])
-         (ui/td (package-ref (:package_name can) (:package_version can))))))
+      (map (if ranked? ranked-canonical-row canonical-row) rows))
      (ui/pager {:path "/canonicals" :params {:search q :resource-type r-type}
                 :page (current-page request) :per-page page-size
-                :shown (count rows) :noun "canonicals" :has-next? (> (count found) page-size)})]))
+                :shown (count rows) :total (when total (format-count total))
+                :noun "canonicals" :has-next? has-next?})]))
 
 (defn ^{:http {:path "/canonicals"}}
   canonicals
@@ -703,23 +771,90 @@ limit 1000
             :canonicals (mapv add-package-meta (search-canonicals-full context request))}}
 
     (= "search-results" (ui/hx-target request))
-    (ui/fragment (canonicals-results request (list-canonicals context request)))
+    (ui/fragment (canonicals-results request (find-canonicals context request)))
 
     :else
     (ui/page
      request {:title "Canonicals"}
      (ui/page-header
       {:title "Canonicals"
-       :subtitle "Every conformance resource in the registry — profiles, value sets, code systems and more — searchable by canonical URL."})
+       :subtitle "Every conformance resource in the registry — profiles, value sets, code systems and more — searchable by name, description, canonical URL, or by the codes and displays inside code systems and value sets."})
      (ui/search-form request {:action "/canonicals"
-                              :placeholder "Search by canonical URL or version — e.g. us-core-patient 8.0"
+                              :placeholder "Search by name, URL or code — e.g. blood pressure, us-core-patient, 8480-6"
                               :autofocus true
                               :filters [(ui/select {:name "resource-type"
                                                     :label "Resource type"
                                                     :options resource-type-options
                                                     :value (get-in request [:query-params :resource-type])})]})
-     (canonicals-results request (list-canonicals context request)))))
+     (canonicals-results request (find-canonicals context request)))))
 
+
+(defn canonical-search-result
+  "A row of the ranked search as the JSON API returns it. Keys keep this order; nil values are left out."
+  [row]
+  (->> [[:url          (:url row)]
+        [:resourceType (:resourceType row)]
+        [:name         (:name row)]
+        [:title        (:title row)]
+        [:description  (:description row)]
+        [:version      (:version row)]
+        ;; the copy that represents the URL; `packages` and `copies` say how many others there are
+        [:package      (array-map :name (:package_name row) :version (:package_version row))]
+        [:packages     (:packages row)]
+        [:copies       (:copies row)]
+        ;; set when the query matched codes or displays inside the resource
+        [:concepts     (when (seq (:concepts row))
+                         (array-map :matched  (:concept_hits row)
+                                    :examples (mapv (fn [c] (->> [[:system (:system c)] [:code (:code c)] [:display (:display c)]]
+                                                                 (remove (comp nil? second))
+                                                                 (mapcat identity)
+                                                                 (apply array-map)))
+                                                    (:concepts row))))]
+        [:score        (some-> (:rank_score row) double)]
+        [:id           (:id row)]
+        [:links        (array-map :resource (ui/url (str "/canonicals/" (:id row)) {:_format "json"})
+                                  :copies   (ui/url "/canonicals" {:url (:url row) :_format "json"}))]]
+       (remove (comp nil? second))
+       (mapcat identity)
+       (apply array-map)))
+
+(def search-api-default-limit 20)
+(def search-api-max-limit 100)
+
+(defn ^{:http {:path "/-/v1/canonicals/search"}}
+  canonicals-search
+  "Ranked search over canonicals, JSON only: one result per canonical URL, best first.
+
+  q              words from the name, title or description, part of the URL, a code, or words
+                 of a concept display (also: text, search).
+                 Without it the most authoritative resources are listed.
+  resource-type  e.g. ValueSet
+  limit, page    20 results a page unless told otherwise, 100 at most
+
+  Looking up a known URL or version is what /canonicals?url=…&version=… is for."
+  [context request]
+  (let [params (:query-params request)
+        q      (first (remove str/blank? (map params [:q :text :search])))
+        r-type (:resource-type params)
+        limit  (-> (parse-int (:limit params) search-api-default-limit) (max 1) (min search-api-max-limit))
+        page   (current-page request)
+        json   (fn [status body]
+                 {:status status
+                  :headers {"content-type" "application/json"}
+                  :body (cheshire.core/generate-string body)})]
+    (if-not (search/ready? context)
+      (json 503 {:error "The search index is being built. Try again in a few minutes."})
+      (let [rows  (search/search context {:q q :resource-type r-type :limit limit :offset (* (dec page) limit)})
+            ;; a page past the end has no rows to carry the total
+            total (or (:total (first rows))
+                      (if (> page 1)
+                        (or (:total (first (search/search context {:q q :resource-type r-type :limit 1}))) 0)
+                        0))]
+        (json 200 (cond-> (array-map)
+                    q                           (assoc :query q)
+                    (not (str/blank? r-type))   (assoc :resourceType r-type)
+                    true                        (assoc :total total :page page :limit limit
+                                                       :results (mapv canonical-search-result rows))))))))
 
 (defn canonical-versions [context canonical]
   (pg/execute! context {:sql ["select id, url, version,  package_name, package_version, version from fhir_packages.canonical where url = ?  order by version, package_name desc limit 100" (:url canonical)]}))
