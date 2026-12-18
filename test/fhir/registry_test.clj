@@ -4,6 +4,7 @@
             [fhir.registry :as registry]
             [fhir.registry.ui :as ui]
             [fhir.registry.response :as response]
+            [hiccup2.core :as h]
             [pg]
             [pg.repo]
             [pg.docker :as pgd]
@@ -297,7 +298,8 @@
                 (is (str/includes? html "too large to show") (str "tab " tab))))
             (let [html (html-of (registry/show-canonical *context* {:route-params {:id large-id}
                                                                    :query-params {:tab "Other Versions"}}))]
-              (is (str/includes? html "Compare selected"))
+              ;; the only copy of its URL: the tab says so instead of offering a comparison
+              (is (str/includes? html "nothing to compare it with"))
               (is (not (str/includes? html "too large to show")))))))
 
       (testing "the JSON API still returns a large resource whole"
@@ -530,3 +532,86 @@
       (is (= "no-store" (response/get-header
                          (response/hook nil htmx (assoc-in html [:headers "Cache-Control"] "no-store") nil)
                          "cache-control"))))))
+
+(deftest compare-labels-test
+  (let [c (fn [version pkg pkg-version] {:version version :package_name pkg :package_version pkg-version})]
+    (testing "each resource has its own version: the version"
+      (is (= ["1.0.0" "2.0.0"] (map :label (registry/compare-labels [(c "1.0.0" "p" "1") (c "2.0.0" "p" "2")])))))
+    (testing "one version, one package: the package version, not a long package@version label"
+      (is (= ["0.9.0-alpha" "0.9.0-alpha-0.9.11"]
+             (map :label (registry/compare-labels [(c "1.0.0" "accdr.fhir.ig.pkg" "0.9.0-alpha")
+                                                   (c "1.0.0" "accdr.fhir.ig.pkg" "0.9.0-alpha-0.9.11")])))))
+    (testing "no version at all: the package version"
+      (is (= ["1.0.0" "1.0.1"] (map :label (registry/compare-labels [(c nil "p" "1.0.0") (c nil "p" "1.0.1")])))))
+    (testing "one version in several packages: package@version"
+      (is (= ["a@1.0.0" "b@1.0.0"] (map :label (registry/compare-labels [(c "1" "a" "1.0.0") (c "1" "b" "1.0.0")])))))))
+
+(deftest compare-order-test
+  (is (= [[nil "0.1"] ["1.3" "1.3.1"] ["1.4.0" "1.4.0"]]
+         (->> [{:version "1.4.0" :package_version "1.4.0"} {:version nil :package_version "0.1"} {:version "1.3" :package_version "1.3.1"}]
+              (registry/compare-order)
+              (map (juxt :version :package_version)))))
+  (testing "versions that are not semver still sort"
+    (is (= 3 (count (registry/compare-order [{:version "draft"} {:version "1.0"} {:version "2.0.0"}]))))))
+
+(deftest versioned-vals-test
+  (let [cs [{:label "1" :keypath {[:a] "x"}}
+            {:label "2" :keypath {}}
+            {:label "3" :keypath {[:a] "x"}}
+            {:label "4" :keypath {[:a] "y"}}]]
+    (testing "values in the order of the resources, labels in that order too, missing as nil"
+      (is (= [["x" ["1" "3"]] [nil ["2"]] ["y" ["4"]]] (registry/versioned-vals cs [:a]))))))
+
+(def compare-ids ["test-cmp-1" "test-cmp-2" "test-cmp-3"])
+
+(defn delete-compare-fixtures! []
+  (pg/execute! *context* {:sql (into ["delete from fhir_packages.canonical where id in (?,?,?)"] compare-ids)}))
+
+(deftest canonicals-compare-page-test
+  (try
+    (delete-compare-fixtures!)
+    (doseq [[id pkg-version status] [["test-cmp-1" "0.10.0" "draft"]
+                                     ["test-cmp-2" "0.9.0" "active"]
+                                     ["test-cmp-3" "0.9.1" "active"]]]
+      (pg.repo/upsert *context* {:table "fhir_packages.canonical"
+                                 :resource {:id id :url "http://test.example.com/CodeSystem/cmp" :version "1.0.0"
+                                            :package_name "test.pkg.compare" :package_version pkg-version
+                                            :_filename "CodeSystem-cmp.json" :resourceType "CodeSystem"
+                                            :name "Cmp" :status status}}))
+    (let [request {:query-params {:canonicals compare-ids}}
+          body    (:body (registry/canonicals-compare *context* request))]
+      (testing "the page renders, labelled by package version"
+        (is (str/includes? body "Compare 3 versions"))
+        (is (str/includes? body ">0.10.0<"))
+        (is (not (str/includes? body "1.0.0 · test.pkg.compare@"))))
+      (testing "the label column no longer has a fixed width that values run under"
+        (is (not (str/includes? body "w-44")))
+        (is (str/includes? body "grid-template-columns: minmax(0, min(")))
+      (testing "versions are listed oldest first"
+        (let [i (fn [s] (str/index-of body (str "/canonicals/" s "\"")))]
+          (is (< (i "test-cmp-2") (i "test-cmp-3") (i "test-cmp-1")))))
+      (testing "the summary says whether anything differs"
+        (is (re-find #"Identical|\d+ fields? differ" body))))
+    (testing "fewer than two resources: a hint instead of a table"
+      (is (str/includes? (:body (registry/canonicals-compare *context* {:query-params {:canonicals "test-cmp-1"}}))
+                         "Select at least two versions")))
+    (finally
+      (delete-compare-fixtures!))))
+
+(deftest pager-text-test
+  (let [text (fn [opts] (-> (str (h/html (ui/pager (merge {:path "/" :per-page 100} opts))))
+                            (str/replace #"<[^>]+>" "")))]
+    (is (= "1 package" (text {:page 1 :shown 1 :total "1" :noun "packages"})))
+    (is (= "37 packages" (text {:page 1 :shown 37 :total "37" :noun "packages"})))
+    (is (= "3 broken dependencies" (text {:page 1 :shown 3 :noun "broken dependencies"})))
+    (is (= "1 broken dependency" (text {:page 1 :shown 1 :noun "broken dependencies"})))
+    (is (str/starts-with? (text {:page 2 :shown 100 :total "1,234" :noun "packages" :has-next? true})
+                          "Showing 101–200 of 1,234 packages"))))
+
+(deftest table-hide-below-test
+  (let [t (ui/table {:columns [{:label "A"} {:label "B" :hide-below :md}]}
+                    [(ui/tr (ui/td "a") (ui/td "b"))])
+        cells (filter #(and (vector? %) (#{:th :td} (first %))) (tree-seq coll? seq t))]
+    (testing "a hidden column hides its header and its cells"
+      (is (= [false true false true]
+             (map #(boolean (some-> % second :class (str/includes? "hidden md:table-cell"))) cells))))))

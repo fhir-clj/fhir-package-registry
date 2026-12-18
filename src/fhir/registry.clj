@@ -171,9 +171,11 @@ group by 1 order by 1 limit ? offset ?")]
   (let [q (get-in request [:query-params :search])]
     [:div#search-results {:class "mt-4"}
      (ui/table
-      {:columns [{:label "Package"} {:label "Latest" :class "w-44"} {:label "FHIR" :class "w-56"}
-                 {:label "Author" :class "w-64"} {:label "Versions" :class "w-28" :align :right}]
-       :min-width "min-w-[900px]"
+      {:columns [{:label "Package"} {:label "Latest" :class "w-44" :hide-below :sm}
+                 {:label "FHIR" :class "w-56" :hide-below :md}
+                 {:label "Author" :class "w-64" :hide-below :xl}
+                 {:label "Versions" :class "w-28" :align :right :hide-below :md}]
+       :min-width "min-w-0"
        :empty (ui/empty-state
                {:title (if (str/blank? q) "No packages yet" (str "No packages match “" q "”"))
                 :description (if (str/blank? q)
@@ -189,7 +191,10 @@ group by 1 order by 1 limit ? offset ?")]
                       :class "block truncate font-mono text-[13px] font-medium text-text-primary hover:text-primary hover:underline"}
                   (:name pkg)]
                  (when-not (str/blank? (:title pkg))
-                   [:div {:class "typo-ui-caption mt-0.5 truncate text-text-secondary" :title (:title pkg)} (:title pkg)])])
+                   [:div {:class "typo-ui-caption mt-0.5 truncate text-text-secondary" :title (:title pkg)} (:title pkg)])
+                 ;; the Latest column is hidden on phones; its value moves under the name
+                 [:div {:class "typo-ui-caption mt-0.5 truncate font-mono text-text-tertiary sm:hidden"}
+                  "latest " (semver/latest (:versions pkg))]])
          (ui/td (version-pill (semver/latest (:versions pkg))))
          (ui/td {:wrap? true} [:div {:class "flex flex-wrap gap-1"} (fhir-badges (:fhirVersions pkg))])
          (let [author (first (filter identity (:authors pkg)))]
@@ -431,8 +436,9 @@ where package_name = ? and package_version = ? "
         path    (str "/" (:name package) "/" (:version package))]
     [:div#search-results {:class "mt-4"}
      (ui/table
-      {:columns [{:label "Type" :class "w-56"} {:label "Canonical"} {:label "File" :class "w-80"}]
-       :min-width "min-w-[900px]"
+      {:columns [{:label "Type" :class "w-56" :hide-below :sm} {:label "Canonical"}
+                 {:label "File" :class "w-80" :hide-below :lg}]
+       :min-width "min-w-0"
        :empty (ui/empty-state
                (if (str/blank? q)
                  {:title "No canonical resources"
@@ -475,6 +481,8 @@ order by 1
     [:div
      (ui/table
       {:columns [{:label "Package" :class "w-96"} {:label "Versions that depend on this"}]
+       :min-width "min-w-0"
+       :stack-below-sm? true
        :empty (ui/empty-state
                {:icon (ico/cube "size-5" :outline)
                 :title "Nothing depends on this version"
@@ -482,10 +490,11 @@ order by 1
       (for [d rows
             :let [versions (reverse (sort semver/semver-comparator (:versions d)))]]
         (ui/tr
-         (ui/td [:a {:href (str "/" (:source_name d)) :title (:source_name d)
+         (ui/td {:class "max-sm:pb-1"}
+                [:a {:href (str "/" (:source_name d)) :title (:source_name d)
                      :class "font-mono text-[13px] font-medium text-text-primary hover:text-primary hover:underline"}
                  (:source_name d)])
-         (ui/td {:wrap? true}
+         (ui/td {:wrap? true :class "max-sm:pt-0"}
                 [:div {:class "flex flex-wrap items-center gap-x-3 gap-y-1"}
                  (for [v (take dependant-versions-shown versions)]
                    [:a {:href (str "/" (:source_name d) "/" v)
@@ -703,7 +712,9 @@ limit 1000
    (ui/td [:a {:href (str "/canonicals/" (:id can)) :title (:url can)
                :class "text-text-link hover:text-text-link_hover hover:underline"}
            (:url can)
-           [:span {:class "text-text-tertiary"} "|" (or (:version can) (:package_version can))]])
+           [:span {:class "text-text-tertiary"} "|" (or (:version can) (:package_version can))]]
+          ;; the Package column is hidden below md; the package moves under the URL
+          [:div {:class "mt-0.5 truncate md:hidden"} (package-ref (:package_name can) (:package_version can))])
    (ui/td (package-ref (:package_name can) (:package_version can)))))
 
 (defn concept-label [{:keys [code display]}]
@@ -736,7 +747,11 @@ limit 1000
               (or label (:url can))]
              (when label
                [:div {:class "typo-ui-caption mt-0.5 truncate font-mono text-text-tertiary" :title (:url can)} (:url can)])
-             (matched-concepts can)])
+             (matched-concepts can)
+             ;; the Package column is hidden below md; the package moves under the URL
+             [:div {:class "mt-0.5 truncate md:hidden"}
+              (package-ref (:package_name can) (:package_version can))
+              (when more [:span {:class "typo-ui-caption ml-2 text-text-secondary"} more])]])
      (ui/td {:wrap? true}
             [:div {:class "min-w-0"}
              [:div {:class "truncate"} (package-ref (:package_name can) (:package_version can))]
@@ -748,8 +763,9 @@ limit 1000
         filtered? (some #(not (str/blank? %)) [q r-type])]
     [:div#search-results {:class "mt-4"}
      (ui/table
-      {:columns [{:label "Type" :class "w-56"} {:label "Canonical"} {:label "Package" :class "w-80"}]
-       :min-width "min-w-[900px]"
+      {:columns [{:label "Type" :class "w-56" :hide-below :lg} {:label "Canonical"}
+                 {:label "Package" :class "w-80" :hide-below :md}]
+       :min-width "min-w-0"
        :empty (ui/empty-state
                (if filtered?
                  {:title "No canonicals match these filters"
@@ -866,15 +882,22 @@ limit 1000
   (let [versions (->> (canonical-versions context canonical)
                       (sort-by #(or (:version %) (:package_version %) "") semver/semver-comparator)
                       (reverse))]
-    [:form {:action "/canonicals/compare" :method "get"}
+    [:form {:action "/canonicals/compare" :method "get"
+            ;; the button stays off until there are two versions to compare
+            :onchange "this.querySelector('[type=submit]').disabled = this.querySelectorAll('input[name=canonicals]:checked').length < 2"}
      [:div {:class "mb-4 flex flex-wrap items-center justify-between gap-3"}
-      [:p {:class "text-sm text-text-secondary"}
-       "The same canonical URL published in " [:span {:class "font-medium text-text-primary"} (count versions)]
-       " package versions. Select two or more to compare them field by field."]
-      (ui/button :primary {:type "submit"} (ico/arrows-right-left "size-4" :sm) "Compare selected")]
+      (if (= 1 (count versions))
+        [:p {:class "text-sm text-text-secondary"}
+         "No other package publishes this canonical URL, so there is nothing to compare it with."]
+        [:p {:class "text-sm text-text-secondary"}
+         "The same canonical URL published in " [:span {:class "font-medium text-text-primary"} (count versions)]
+         " package versions. Select two or more to compare them field by field."])
+      (when (> (count versions) 1)
+        (ui/button :primary {:type "submit" :disabled true :title "Select at least two versions"}
+                   (ico/arrows-right-left "size-4" :sm) "Compare selected"))]
      (ui/table
-      {:columns [{:label nil :class "w-12"} {:label "Version" :class "w-72"} {:label "Package"}]
-       :min-width "min-w-[560px]"}
+      {:columns [{:label nil :class "w-12"} {:label "Version" :class "sm:w-72"} {:label "Package" :hide-below :sm}]
+       :min-width "min-w-0"}
       (for [v versions
             :let [input-id (str "cmp-" (:id v))
                   current? (= (:id canonical) (:id v))]]
@@ -885,7 +908,8 @@ limit 1000
                  [:a {:href (str "/canonicals/" (:id v))
                       :class "font-mono text-[13px] font-medium text-text-primary hover:text-primary hover:underline"}
                   (or (:version v) "—")]
-                 (when current? (ui/badge :gray "viewing"))])
+                 (when current? (ui/badge :gray "viewing"))]
+                [:div {:class "mt-0.5 truncate sm:hidden"} (package-ref (:package_name v) (:package_version v))])
          (ui/td (package-ref (:package_name v) (:package_version v))))))]))
 
 (comment
@@ -1039,88 +1063,163 @@ limit 1000
 
 ;;here
 
-(defn versioned-vals [canonicals k]
-  (->> canonicals
-       (reduce (fn [acc c]
-                 (update acc (get-in c [:keypath k]) (fn [x] (conj (or x #{}) (:label c)))))
-               {})))
+(defn versioned-vals
+  "The values of path `k` across the compared resources: [[value [label …]] …], one entry per
+  distinct value. Entries and labels follow the order of `canonicals`, so every row of the
+  table lists the versions in the same order. A resource without the path has the value nil."
+  [canonicals k]
+  (let [groups (group-by #(get-in % [:keypath k]) canonicals)]
+    (->> (map #(get-in % [:keypath k]) canonicals)
+         (distinct)
+         (mapv (fn [v] [v (mapv :label (get groups v))])))))
+
+(defn compare-order
+  "Oldest first: by resource version, then by package version. Versions that are not
+  semver still sort, as text."
+  [canonicals]
+  (let [by-version (fn [a b]
+                     (try (semver/semver-comparator a b)
+                          (catch Exception _ (compare a b))))]
+    (sort (fn [a b]
+            (let [c (by-version (or (:version a) "") (or (:version b) ""))]
+              (if (zero? c)
+                (let [c (by-version (str (:package_version a)) (str (:package_version b)))]
+                  (if (zero? c) (compare (str (:package_name a)) (str (:package_name b))) c))
+                c)))
+          canonicals)))
 
 (defn compare-labels
-  "Labels the compared resources by version; when two share a version the package is added to tell them apart."
+  "The shortest label that tells the compared resources apart: the resource version when each
+  has its own; the package version when they share one and come from one package; else the
+  package and its version. Each label is shown in full in the page's legend."
   [canonicals]
-  (let [unique? (or (empty? canonicals) (apply distinct? (map :version canonicals)))]
-    (mapv (fn [c]
-            (assoc c :label (if (and unique? (:version c))
-                              (:version c)
-                              (str (or (:version c) "—") " · " (:package_name c) "@" (:package_version c)))))
-          canonicals)))
+  (let [distinct-by? (fn [f] (let [vs (map f canonicals)]
+                               (and (every? some? vs) (apply distinct? vs))))
+        pkg-ref      (fn [c] (str (:package_name c) "@" (:package_version c)))
+        label        (cond
+                       (empty? canonicals)    identity
+                       (distinct-by? :version) :version
+                       (and (apply = (map :package_name canonicals))
+                            (distinct-by? :package_version))
+                       :package_version
+                       (distinct-by? pkg-ref) pkg-ref
+                       :else                  #(str (or (:version %) "—") " · " (pkg-ref %)))]
+    (mapv #(assoc % :label (label %)) canonicals)))
+
+(defn compare-value
+  "A value of the compare table as text: strings as they are, anything else as JSON."
+  [v]
+  (if (string? v) v (cheshire.core/generate-string v)))
+
+(defn compare-legend
+  "Which resource each label stands for, with links to them."
+  [canonicals]
+  (ui/card
+   {:title (str "Compared · " (count canonicals))}
+   [:ul {:class "divide-y divide-border-secondary"}
+    (for [c canonicals]
+      [:li {:class "flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2"}
+       [:a {:href (str "/canonicals/" (:id c)) :title (str "Open " (:label c))
+            :class "flex min-w-0 max-w-full hover:opacity-80 [&>span]:max-w-full"}
+        (ui/badge :gray [:span {:class "truncate font-mono"} (:label c)])]
+       [:span {:class "min-w-0 truncate"} (package-ref (:package_name c) (:package_version c))]
+       [:span {:class "text-sm text-text-tertiary"}
+        (if (:version c)
+          (list "resource version " [:span {:class "font-mono text-[13px] text-fg-secondary"} (:version c)])
+          "no resource version")]])]))
+
+(defn compare-values-cell
+  "Each distinct value of a path with the labels of the versions that have it. The label
+  column is as wide as the longest label of the page (at most 40% of the cell), so values
+  start at the same place in every row and never run under the labels."
+  [groups same? total label-width]
+  [:div {:class "grid gap-x-4 gap-y-2 font-mono text-[12px]"
+         :style (str "grid-template-columns: minmax(0, min(" label-width "ch, 45%)) minmax(0, 1fr)")}
+   (if same?
+     (list
+      [:div {:class "min-w-0"} (ui/badge :gray (if (= 2 total) "Both" (str "All " total)))]
+      (let [[v] (first groups)]
+        [:div {:class "min-w-0 font-mono text-[13px] text-text-primary [overflow-wrap:anywhere]"} (compare-value v)]))
+     (for [[v labels] groups]
+       (list
+        [:div {:class "flex min-w-0 flex-wrap items-start gap-1"}
+         (for [label labels]
+           [:span {:class "flex min-w-0 max-w-full [&>span]:max-w-full" :title label}
+            (ui/badge :warning [:span {:class "truncate"} label])])]
+        (if (nil? v)
+          [:div {:class "min-w-0 font-sans text-sm text-text-tertiary"} "not set"]
+          [:div {:class "min-w-0 font-mono text-[13px] text-text-primary [overflow-wrap:anywhere]"} (compare-value v)]))))])
 
 (defn ^{:http {:path "/canonicals/compare"}}
   canonicals-compare
   [context request]
   (let [ids (:canonicals (:query-params request))
-        canonical-ids (cond (nil? ids) [] (string? ids) [ids] :else (vec ids))
+        canonical-ids (cond (nil? ids) [] (string? ids) [ids] :else (vec (distinct ids)))
         canonicals (when (seq canonical-ids)
                      (pg.repo/select context {:table :fhir_packages.canonical :where [:in :id [:pg/params-list canonical-ids]]}))
         canonicals (->> canonicals
-                        (mapv (fn [c] (fhir.schema.translate/translate c)))
+                        (compare-order)
                         (compare-labels)
-                        (mapv (fn [c] (assoc c :keypath (keypathify {} [] (dissoc c :version :package_version :package_name :label))))))
+                        (mapv (fn [c]
+                                (-> (select-keys c [:id :url :version :package_name :package_version :label])
+                                    (assoc :keypath (keypathify {} [] (dissoc (fhir.schema.translate/translate c)
+                                                                              :version :package_version :package_name)))))))
+        total (count canonicals)
         paths (->> canonicals (map :keypath) (all-keys) (sort-by #(str/join "." (map name %))))
         rows  (for [k paths
                     :let [groups (versioned-vals canonicals k)]]
                 {:path k
                  :groups groups
-                 :same? (and (= 1 (count groups)) (= (count canonicals) (count (first (vals groups)))))})
+                 :same? (and (= 1 (count groups)) (some? (ffirst groups)))})
         differing (count (remove :same? rows))
+        ;; in ch of the 12px mono the badges use, plus their padding and border
+        label-width (+ 3 (reduce max (count (if (= 2 total) "Both" (str "All " total)))
+                                 ;; version labels only show up in rows that differ
+                                 (when (pos? differing) (map (comp count :label) canonicals))))
         url   (:url (first canonicals))]
     (ui/page
      request {:title "Compare canonicals"}
      (ui/breadcrumbs ["/canonicals" "Canonicals"] [nil "Compare"])
-     (if (< (count canonicals) 2)
+     (if (< total 2)
        (ui/alert :warning "Select at least two versions to compare"
                  "Open a canonical resource, go to “Other versions” and tick the versions you want side by side.")
        (list
-        (ui/page-header
-         {:title "Compare versions"
-          :badges (for [c canonicals] (ui/badge :gray [:span {:class "font-mono"} (:label c)]))})
-        [:div {:class "-mt-2 mb-6 flex flex-wrap items-center justify-between gap-4"}
-         [:code {:class "typo-code min-w-0 truncate text-fg-secondary"} url]
-         [:div {:class "flex items-center gap-4"}
+        (ui/page-header {:title (str "Compare " total " versions")})
+        [:div {:class "-mt-4 mb-6 space-y-4"}
+         (let [url-id (str "url-" (gensym))]
+           [:div {:class "flex max-w-full items-center gap-1"}
+            [:code {:id url-id :class "typo-code min-w-0 truncate text-fg-secondary" :title url} url]
+            (ui/copy-button url-id)])
+         (compare-legend canonicals)
+         [:div {:class "flex flex-wrap items-center justify-between gap-x-4 gap-y-2"}
           (if (zero? differing)
             (ui/badge :success "Identical")
-            (ui/badge :warning (str differing (if (= 1 differing) " field differs" " fields differ"))))
+            (ui/badge :warning (str differing (if (= 1 differing) " field differs" " fields differ"))
+                      [:span {:class "font-normal opacity-70"} (str "of " (count rows))]))
           [:label {:class "flex cursor-pointer items-center gap-2 text-sm text-fg-secondary"}
-           [:input {:type "checkbox" :checked (pos? differing)
-                    :class "size-4 cursor-pointer rounded border-border-primary accent-primary"
+           [:input {:type "checkbox" :checked (pos? differing) :disabled (zero? differing)
+                    :class "size-4 cursor-pointer rounded border-border-primary accent-primary disabled:cursor-not-allowed"
                     :onchange "document.getElementById('compare').classList.toggle('only-diff', this.checked)"}]
            "Only show differences"]]]
         (when (zero? differing)
           [:div {:class "mb-4"}
            (ui/alert :info "No differences"
-                     (str "These " (count canonicals) " versions translate to the same FHIR Schema, field for field. All fields are listed below."))])
+                     (str "These " total " versions translate to the same FHIR Schema, field for field. All fields are listed below."))])
         [:div#compare {:class (when (pos? differing) "only-diff")}
          (ui/table
           {:columns [{:label "Path" :class "w-1/3"} {:label "Value by version"}]
-           :min-width "min-w-[640px]"}
+           :min-width "min-w-0"
+           :stack-below-sm? true}
           (for [{k :path :keys [groups same?]} rows]
             [:tr (cond-> {:class "align-top"} same? (assoc :data-same "true"))
-             (ui/td {:wrap? true :class "align-top"}
+             (ui/td {:wrap? true :class "align-top max-sm:pb-1"}
                     ;; <wbr> after each dot: long paths wrap between segments, not mid-word
-                    [:span {:class "font-mono text-[13px]"}
+                    [:span {:class "font-mono text-[13px] [overflow-wrap:anywhere]"}
                      (for [segment (butlast k)]
                        (list [:span {:class "text-text-secondary"} (name segment) "."] [:wbr]))
                      [:span {:class "font-medium text-text-primary"} (name (last k))]])
-             (ui/td {:wrap? true :class "align-top"}
-                    [:div {:class "space-y-1.5"}
-                     (for [[v versions] (sort-by (comp str key) groups)]
-                       [:div {:class "flex items-start gap-3"}
-                        [:div {:class "flex w-44 shrink-0 flex-wrap gap-1"}
-                         (for [label (sort versions)]
-                           (ui/badge (if same? :gray :warning) [:span {:class "font-mono"} label]))]
-                        (if (nil? v)
-                          [:span {:class "text-sm text-text-tertiary"} "not set"]
-                          [:span {:class "break-all font-mono text-[13px] text-text-primary"} (str v)])])])]))
+             (ui/td {:wrap? true :class "align-top max-sm:pt-1"}
+                    (compare-values-cell groups same? total label-width))]))
          [:p {:class "mt-4 hidden text-sm text-text-secondary [.only-diff_&]:block"}
           "Fields that are identical in every version are hidden."]])))))
 
@@ -1151,9 +1250,10 @@ limit 1000
       {:title "Timeline"
        :subtitle (str "The " import-log-size " most recent package imports. A package is searchable as soon as it is imported; its canonical resources follow once they are indexed.")})
      (ui/table
-      {:columns [{:label "LSN" :class "w-24"} {:label "Package"} {:label "Resources" :class "w-36"}
-                 {:label "Imported" :class "w-44" :align :right}]
-       :min-width "min-w-[640px]"
+      {:columns [{:label "LSN" :class "w-24" :hide-below :sm} {:label "Package"}
+                 {:label "Resources" :class "w-36" :hide-below :sm}
+                 {:label "Imported" :class "w-44" :align :right :hide-below :sm}]
+       :min-width "min-w-0"
        :empty (ui/empty-state {:icon (ico/clock "size-5" :outline)
                                :title "Nothing imported yet"
                                :description "Imports show up here as the registry syncs its package feed."})}
@@ -1161,7 +1261,11 @@ limit 1000
             :let [at (some-> (:created_at pkg) (.toInstant))]]
         (ui/tr
          (ui/td {:muted? true :class "font-mono text-[13px] tabular-nums"} (:lsn pkg))
-         (ui/td (package-ref (:name pkg) (:version pkg)))
+         (ui/td (package-ref (:name pkg) (:version pkg))
+                ;; the Resources and Imported columns are hidden below sm; both move under the package
+                [:div {:class "typo-ui-caption mt-1 flex items-center gap-2 text-text-secondary sm:hidden"}
+                 (if (:resources_loaded pkg) (ui/badge :success "Indexed") (ui/badge :warning "Pending"))
+                 (when at (format-relative-time at))])
          (ui/td {:wrap? true} (if (:resources_loaded pkg)
                   (ui/badge :success (ico/check "size-3" :xs) "Indexed")
                   (ui/badge :warning "Pending")))
@@ -1232,16 +1336,19 @@ limit 1000
                   (ui/badge :success "All dependencies resolve")
                   (ui/badge :error (format-count (count broken-deps)) (when (= 1000 (count broken-deps)) "+") " broken"))]})
      (ui/table
-      {:columns [{:label "Package"} {:label nil :class "w-12"} {:label "Missing dependency"}]
-       :min-width "min-w-[640px]"
+      {:columns [{:label "Package"} {:label nil :class "w-12" :hide-below :sm} {:label "Missing dependency"}]
+       :min-width "min-w-0"
+       :stack-below-sm? true
        :empty (ui/empty-state {:icon (ico/check-circle "size-5" :outline)
                                :title "No broken dependencies"
                                :description "Every dependency declared by a package resolves to a version in the registry."})}
       (for [dep (page-of request broken-deps)]
         (ui/tr
-         (ui/td (package-ref (:source_name dep) (:source_version dep)))
+         (ui/td {:class "max-sm:pb-0"} (package-ref (:source_name dep) (:source_version dep)))
          (ui/td {:wrap? true} (ico/arrow-right "size-4 text-text-tertiary" :sm))
-         (ui/td [:span {:class "font-mono text-[13px] text-text-error-secondary"}
+         (ui/td {:class "max-sm:pt-0.5"}
+                [:span {:class "mr-1.5 text-text-tertiary sm:hidden" :aria-hidden "true"} "→"]
+                [:span {:class "font-mono text-[13px] text-text-error-secondary"}
                  (:destination_name dep) [:span {:class "opacity-60"} "@"] (:destination_version dep)]))))
      (ui/pager {:path "/problems" :page (current-page request) :per-page page-size
                 :shown (count (page-of request broken-deps))
