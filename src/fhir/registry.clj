@@ -712,7 +712,9 @@ limit 1000
    (ui/td [:a {:href (str "/canonicals/" (:id can)) :title (:url can)
                :class "text-text-link hover:text-text-link_hover hover:underline"}
            (:url can)
-           [:span {:class "text-text-tertiary"} "|" (or (:version can) (:package_version can))]])
+           [:span {:class "text-text-tertiary"} "|" (or (:version can) (:package_version can))]]
+          ;; the Package column is hidden below md; the package moves under the URL
+          [:div {:class "mt-0.5 truncate md:hidden"} (package-ref (:package_name can) (:package_version can))])
    (ui/td (package-ref (:package_name can) (:package_version can)))))
 
 (defn concept-label [{:keys [code display]}]
@@ -745,7 +747,11 @@ limit 1000
               (or label (:url can))]
              (when label
                [:div {:class "typo-ui-caption mt-0.5 truncate font-mono text-text-tertiary" :title (:url can)} (:url can)])
-             (matched-concepts can)])
+             (matched-concepts can)
+             ;; the Package column is hidden below md; the package moves under the URL
+             [:div {:class "mt-0.5 truncate md:hidden"}
+              (package-ref (:package_name can) (:package_version can))
+              (when more [:span {:class "typo-ui-caption ml-2 text-text-secondary"} more])]])
      (ui/td {:wrap? true}
             [:div {:class "min-w-0"}
              [:div {:class "truncate"} (package-ref (:package_name can) (:package_version can))]
@@ -1256,7 +1262,10 @@ limit 1000
         (ui/tr
          (ui/td {:muted? true :class "font-mono text-[13px] tabular-nums"} (:lsn pkg))
          (ui/td (package-ref (:name pkg) (:version pkg))
-                (when at [:div {:class "typo-ui-caption mt-0.5 text-text-secondary sm:hidden"} (format-relative-time at)]))
+                ;; the Resources and Imported columns are hidden below sm; both move under the package
+                [:div {:class "typo-ui-caption mt-1 flex items-center gap-2 text-text-secondary sm:hidden"}
+                 (if (:resources_loaded pkg) (ui/badge :success "Indexed") (ui/badge :warning "Pending"))
+                 (when at (format-relative-time at))])
          (ui/td {:wrap? true} (if (:resources_loaded pkg)
                   (ui/badge :success (ico/check "size-3" :xs) "Indexed")
                   (ui/badge :warning "Pending")))
