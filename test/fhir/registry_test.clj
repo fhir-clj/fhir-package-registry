@@ -3,6 +3,7 @@
             [clojure.string :as str]
             [fhir.registry :as registry]
             [fhir.registry.ui :as ui]
+            [fhir.registry.response :as response]
             [pg]
             [pg.repo]
             [pg.docker :as pgd]
@@ -475,3 +476,57 @@
       (let [css (slurp (clojure.java.io/resource "public/app.build.css"))]
         (is (not (str/includes? css "/static/fonts/")))
         (is (str/includes? css "url(fonts/inter-latin.woff2)"))))))
+
+(defn gunzip [^bytes bs]
+  (with-open [in (java.util.zip.GZIPInputStream. (java.io.ByteArrayInputStream. bs))]
+    (slurp in :encoding "UTF-8")))
+
+(def big-html (apply str "<p>Канон</p>" (repeat 300 "<li>hl7.fhir.r4.core</li>")))
+
+(deftest response-gzip-test
+  (let [html {:status 200 :headers {"content-type" "text/html; charset=utf-8"} :body big-html}
+        req {:request-method :get :headers {"accept-encoding" "gzip, deflate, br"}}]
+    (testing "large text bodies are compressed for clients that accept gzip"
+      (let [resp (response/hook nil req html nil)]
+        (is (= "gzip" (response/get-header resp "content-encoding")))
+        (is (= "Accept-Encoding" (response/get-header resp "vary")))
+        (is (= big-html (gunzip (:body resp))))
+        (is (< (count (:body resp)) (/ (count big-html) 10)))))
+
+    (testing "JSON is compressed too, whatever case its headers use"
+      (let [resp (response/hook nil req {:status 200 :headers {"Content-Type" "application/json"} :body big-html} nil)]
+        (is (= "gzip" (response/get-header resp "content-encoding")))))
+
+    (testing "nothing is compressed for clients that do not accept gzip"
+      (doseq [ae [nil "identity" "br" "gzip;q=0" "gzip; q=0.0, br"]]
+        (let [resp (response/hook nil (assoc-in req [:headers "accept-encoding"] ae) html nil)]
+          (is (= big-html (:body resp)) (str ae))
+          (is (nil? (response/get-header resp "content-encoding")) (str ae))
+          (is (= "Accept-Encoding" (response/get-header resp "vary")) (str ae)))))
+
+    (testing "small bodies, streams and compressed bodies are left alone"
+      (is (string? (:body (response/hook nil req (assoc html :body "<p>small</p>") nil))))
+      (let [stream (java.io.ByteArrayInputStream. (.getBytes big-html))]
+        (is (identical? stream (:body (response/hook nil req (assoc html :body stream) nil)))))
+      (is (string? (:body (response/hook nil req (assoc-in html [:headers "content-encoding"] "br") nil))))
+      (is (string? (:body (response/hook nil req {:status 200 :headers {"content-type" "application/gzip"} :body big-html} nil)))))))
+
+(deftest response-htmx-cache-test
+  (let [html {:status 200 :headers {"content-type" "text/html; charset=utf-8"} :body "<p>page</p>"}
+        htmx {:request-method :get :headers {"hx-request" "true"}}]
+    (testing "an htmx GET of a page may be kept by the browser for a minute"
+      (let [resp (response/hook nil htmx html nil)]
+        (is (= "private, max-age=60" (response/get-header resp "cache-control")))
+        (is (= "Accept, HX-Request, HX-Target, Accept-Encoding" (response/get-header resp "vary")))))
+
+    (testing "full page loads, errors, JSON and other methods are not cached"
+      (doseq [[what req resp] [["full page" {:request-method :get :headers {}} html]
+                               ["error" htmx (assoc html :status 500)]
+                               ["json" htmx {:status 200 :headers {"content-type" "application/json"} :body "{}"}]
+                               ["post" (assoc htmx :request-method :post) html]]]
+        (is (nil? (response/get-header (response/hook nil req resp nil) "cache-control")) what)))
+
+    (testing "a cache header set by the endpoint wins"
+      (is (= "no-store" (response/get-header
+                         (response/hook nil htmx (assoc-in html [:headers "Cache-Control"] "no-store") nil)
+                         "cache-control"))))))
