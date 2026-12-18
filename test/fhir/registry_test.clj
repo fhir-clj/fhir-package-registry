@@ -349,6 +349,19 @@
       (finally
         (delete!)))))
 
+(deftest show-canonical-long-string-test
+  ;; The JSON highlighter used to overflow the stack on a string value of about 5000 characters.
+  (let [long-text (apply str (repeat 20000 "long text "))
+        delete!   #(pg/execute! *context* {:sql ["delete from fhir_packages.canonical where id = ?" large-id]})]
+    (try
+      (delete!)
+      (pg.repo/upsert *context* {:table "fhir_packages.canonical"
+                                 :resource (assoc test-resource :id large-id :description long-text)})
+      (let [html (html-of (registry/show-canonical *context* {:route-params {:id large-id}}))]
+        (is (str/includes? html long-text)))
+      (finally
+        (delete!)))))
+
 (deftest robots-txt-test
   (let [resp (registry/robots *context* {})
         body (:body resp)

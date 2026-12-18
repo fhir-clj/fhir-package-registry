@@ -490,7 +490,7 @@
           :object-field-value-separator ": ")))
 
 (def ^:private json-token
-  #"(\"(?:[^\"\\]|\\.)*\")(\s*:)?|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|\b(true|false|null)\b|([{}\[\],])")
+  #"(\"(?:[^\"\\]|\\.)*+\")(\s*:)?|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|\b(true|false|null)\b|([{}\[\],])")
 
 (defn- highlight-json
   "Tokenises pretty-printed JSON into hiccup. Unlike a regex replace over the whole
