@@ -8,6 +8,7 @@
    [cheshire.core]
    [uui]
    [uui.heroicons :as ico]
+   [fhir.registry.ui :as ui]
    [clojure.java.io :as io]
    [clojure.string :as str]
    [clojure.set]
@@ -40,81 +41,91 @@
   (or (str/includes? (get-in request [:headers "accept"] "") "json")
       (= "json" (get-in request [:query-params :_format]))))
 
-(defn canonical-icon [can]
-  (cond
-    (= "StructureDefinition" (:resourceType can))
-    (ico/document-check "size-5 text-gray-500" :outline)
-    (= "ValueSet" (:resourceType can))
-    (ico/tag "size-5 text-gray-500" :outline)
-    (= "CodeSystem" (:resourceType can))
-    (ico/queue-list "size-5 text-gray-500" :outline)
-    (= "Questionnaire" (:resourceType can))
-    (ico/pencil-square "size-5 text-gray-500" :outline)
-    (= "ConceptMap" (:resourceType can))
-    (ico/arrows-right-left "size-5 text-gray-500" :outline)
-    (= "OperationDefinition" (:resourceType can))
-    (ico/code-bracket-square "size-5 text-gray-500" :outline)
-    (= "SearchParameter" (:resourceType can))
-    (ico/document-magnifying-glass "size-5 text-gray-500" :outline)
-    (= "MessageDefinition" (:resourceType can))
-    (ico/document-arrow-up "size-5 text-gray-500" :outline)
-    (= "ImplementationGuide" (:resourceType can))
-    (ico/folder-open "size-5 text-gray-500" :outline)
-    (= "CapabilityStatement" (:resourceType can))
-    (ico/globe-alt "size-5 text-gray-500" :outline)
-    :else
-    (ico/document "size-5 text-gray-500" :outline)))
+(def page-size 100)
 
-(defn layout [context request content]
-  (uui/boost-response
-   context request
-   [:div
-    [:div {:class "px-10 flex items-center space-x-4 border-b border-gray-300 bg-gray-600 text-gray-200"}
-     (ico/fire "size-6 text-gray-200")
-     [:a {:href "/"   :class "text-sm px-2 py-3"} "Packages"]
-     [:a {:href "/canonicals" :class "text-sm px-2 py-3"} "Canonicals"]
-     [:a {:href "/timeline"   :class "text-sm px-2 py-3"} "Logs"]
-     [:a {:href "/problems"   :class "text-sm px-2 py-3"} "Problems"]
-     [:div {:class "flex-1"}]]
-    [:div {:class "py-3 px-6"} content]]))
+(defn parse-int [s default]
+  (if (and s (not (str/blank? s)))
+    (try (Integer/parseInt s) (catch Exception _ default))
+    default))
 
-(defn fragment-tabs [{{tab :tab} :query-params} & tabs]
-  (let [tab-pairs (partition 2 tabs)
-        tab-index (apply hash-map tabs)
-        current-tab (or tab (first tabs))]
-    [:div#tab {:class "mb-2"}
-     [:div {:class "flex space-x-4 border-b border-gray-300"}
-      (for [[tab-name _] tab-pairs]
-        [:a
-         {:href (str "?tab=" (name tab-name))
-          :hx-target "#tab"
-          :class (str (if (= current-tab tab-name) "border-sky-500 text-gray-900" "border-transparent")
-                      " "
-                      "whitespace-nowrap border-b-2 px-1 pb-1 pt-2 text-sm font-medium text-gray-500 hover:border-gray-300 hover:text-gray-700")}
-         tab-name])]
-     [:div.mt-2
-      (if-let [f (get tab-index current-tab)] (f) [:div.text-red-500 (str "No view for " tab)])]]))
+(defn current-page [request]
+  (max 1 (parse-int (get-in request [:query-params :page]) 1)))
 
-(defn elipse [txt & [limit]]
-  (when txt
-    [:span (subs txt 0 (min (count txt) (or limit 100))) "..."]))
+(defn like-pattern
+  "\"us core\" -> \"%us%core%\"; nil for a blank query."
+  [q]
+  (when-not (str/blank? q)
+    (str "%" (str/replace (str/trim q) #"\s+" "%") "%")))
 
-(defn search-input [request {push-url :push-url url :url ph :placeholder trg :target dont-push :dont-push}]
-  (let [q (:search (:query-params request))]
-    [:div {:class "grid grid-cols-1"}
-     [:input
-      {:class "border border-gray-300 col-start-1 row-start-1 block w-full rounded-xl py-1.5 pr-3 pl-10 text-base text-gray-900 outline-1 -outline-offset-1 outline-gray-300 placeholder:text-gray-400 focus:outline-2 focus:-outline-offset-2 focus:outline-indigo-600 sm:pl-9 sm:text-sm/6"
-       :type "search"
-       :name "search",
-       :placeholder (or ph "Search..")
-       :autofocus true
-       :hx-get url
-       :hx-trigger "input changed delay:300ms, search",
-       :hx-target (or trg "#search-results",)
-       :hx-push-url (or push-url (when-not dont-push "true"))
-       :hx-indicator ".htmx-indicator"
-       :value q}]
-     (ico/magnifying-glass "size-5 pointer-events-none col-start-1 row-start-1 ml-3 size-5 self-center text-gray-400 sm:size-4")]))
+;; ── View helpers ────────────────────────────────────────────────────────────
+
+(def resource-icons
+  {"StructureDefinition" ico/document-check
+   "ValueSet"            ico/tag
+   "CodeSystem"          ico/queue-list
+   "Questionnaire"       ico/pencil-square
+   "ConceptMap"          ico/arrows-right-left
+   "OperationDefinition" ico/code-bracket-square
+   "SearchParameter"     ico/document-magnifying-glass
+   "MessageDefinition"   ico/document-arrow-up
+   "ImplementationGuide" ico/folder-open
+   "CapabilityStatement" ico/globe-alt})
+
+(defn resource-type
+  "Resource type with its icon — the same glyph everywhere a canonical is listed."
+  [can]
+  [:span {:class "inline-flex items-center gap-2 whitespace-nowrap text-fg-secondary"}
+   ((get resource-icons (:resourceType can) ico/document) "size-4 shrink-0 text-text-tertiary" :outline)
+   (:resourceType can)])
+
+(def fhir-releases
+  [["1.0" "DSTU2"] ["3.0" "STU3"] ["4.0" "R4"] ["4.1" "R4B"] ["4.3" "R4B"] ["4.5" "R5"] ["5.0" "R5"] ["6.0" "R6"]])
+
+(defn fhir-release [version]
+  (some (fn [[prefix label]] (when (str/starts-with? (str version) prefix) label)) fhir-releases))
+
+(defn fhir-badges [versions]
+  (for [v (distinct (filter identity versions))]
+    (ui/badge :info "FHIR " (or (fhir-release v) v)
+              (when (fhir-release v) [:span {:class "font-normal opacity-70"} v]))))
+
+(defn format-count [n]
+  (when n (String/format java.util.Locale/US "%,d" (object-array [(long n)]))))
+
+(defn format-date
+  "Package dates arrive as \"20251211211530\"; show the day."
+  [s]
+  (when-let [[_ y m d] (and s (re-find #"^(\d{4})-?(\d{2})-?(\d{2})" (str s)))]
+    (str y "-" m "-" d)))
+
+(defn version-pill [v]
+  [:span {:class "font-mono text-[13px] text-fg-secondary"} v])
+
+(defn package-ref
+  "Link to a package version, rendered as name@version."
+  [pkg-name version]
+  [:a {:href (str "/" pkg-name "/" version)
+       :title (str pkg-name "@" version)
+       :class "font-mono text-[13px] text-text-link hover:text-text-link_hover hover:underline"}
+   pkg-name [:span {:class "opacity-60"} "@"] version])
+
+(defonce stats-cache (atom nil))
+
+(defn registry-stats
+  "Totals for the index header. Counting two million canonicals is not free, so the result is kept for five minutes."
+  [context]
+  (let [{:keys [at value]} @stats-cache
+        now (System/currentTimeMillis)]
+    (if (and value (< (- now at) 300000))
+      value
+      (let [value (first (pg/execute! context {:sql "
+select (select count(distinct name) from fhir_packages.package) as packages,
+       (select count(*) from fhir_packages.package) as versions,
+       (select count(*) from fhir_packages.canonical) as canonicals"}))]
+        (reset! stats-cache {:at now :value value})
+        value))))
+
+;; ── Packages ────────────────────────────────────────────────────────────────
 
 (defn search-packages [context request]
   (let [q (:search (:query-params request))]
@@ -130,67 +141,86 @@
                                  :group-by 1
                                  :limit 100}})))
 
-(defn packages-grid [packages]
-  [:div#search-results {:class "mt-4 divide-y divide-gray-200"}
-   [:table.uui {:class "text-sm"}
-    [:thead
-     [:tr [:th "package"] [:th "latest"]  [:th "author"] [:th "FHIR"] [:th "Versions"]]]
-    [:tbody
-     (for [pkg packages]
-       [:tr {:class ""}
-        [:td
-         (ico/cube "size-4 text-gray-400 inline mr-2" :outline)
-         [:a {:class "py-2 text-sky-600" :href (str "/" (:name pkg))} (:name pkg)]]
-        [:td (semver/latest (:versions pkg))]
-        [:td {:class "text-gray-500"} (first (:authors pkg))]
-        [:td {:class "text-gray-500"} (str/join ", " (filter identity (:fhirVersions pkg)))]
-        [:td {:class "text-gray-500"} (count (:versions pkg))]
-        ])]]])
+(defn list-packages
+  "One page of packages for the HTML index: {:rows … :total … :page …}."
+  [context request]
+  (let [pattern (like-pattern (get-in request [:query-params :search]))
+        page    (current-page request)
+        where   (when pattern "where name ilike ? ")
+        rows    (pg/execute! context {:sql (vec (concat
+                                                 [(str "
+select name,
+       max(title) as title,
+       array_agg(distinct author) as authors,
+       array_agg(version) as versions,
+       array_agg(distinct \"fhirVersions\"[1]) as \"fhirVersions\"
+from fhir_packages.package " where "
+group by 1 order by 1 limit ? offset ?")]
+                                                 (when pattern [pattern])
+                                                 [page-size (* (dec page) page-size)]))})
+        total   (:total (first (pg/execute! context {:sql (vec (concat
+                                                                [(str "select count(distinct name) as total from fhir_packages.package " where)]
+                                                                (when pattern [pattern])))})))]
+    {:rows rows :total total :page page}))
 
-(defn packages-view [context request packages]
-  (if (uui/hx-target request)
-    (uui/response (packages-grid packages))
-    (layout
-     context request
-     [:div {:class "p-3"}
-      (search-input request {:url "/" :placeholder "Search with prefix: hl7 fhir r5"})
-      [:div {:class "mt-4 flex items-center space-x-4 text-xs"}
-       #_(let [fhir-versions (pg/execute! context {:sql "select unnest(\"fhirVersions\") as version, count(*) from fhir_packages.package group by 1 order by 2 desc limit 50"})
-             authors (pg/execute! context {:sql "select lower(author) as author, count(*) from fhir_packages.package group by 1 order by 2 desc limit 50"})
-             types (pg/execute! context {:sql "select lower(coalesce(type,'unknown')) as type, count(*) from fhir_packages.package group by 1 order by 2 desc limit 50"})]
-         (list
-          [:select {:class "px-2 py-1 border border-gray-200 rounded-md text-gray-500"}
-           [:option {:value "any"} "any"]
-           (for [v fhir-versions]
-             [:option {:value (:version v)}
-              (str (:version v) " (" (:count v) ")")])]
-          [:select {:class "px-2 py-1 border border-gray-200 rounded-md"}
-           [:option {:value "any"} "any"]
-           (for [v authors]
-             [:option {:value (:author v)}
-              (str (:author v) " (" (:count v) ")")])]
-          [:select {:class "px-2 py-1 border border-gray-200 rounded-md"}
-           [:option {:value "any"} "any"]
-           (for [v types]
-             [:option {:value (:type v)}
-              (str (:type v) " (" (:count v) ")")])]
-          ))]
-      (packages-grid packages)])))
+(defn packages-results [request {:keys [rows total page]}]
+  (let [q (get-in request [:query-params :search])]
+    [:div#search-results {:class "mt-4"}
+     (ui/table
+      {:columns [{:label "Package"} {:label "Latest" :class "w-44"} {:label "FHIR" :class "w-56"}
+                 {:label "Author" :class "w-64"} {:label "Versions" :class "w-28" :align :right}]
+       :min-width "min-w-[900px]"
+       :empty (ui/empty-state
+               {:title (if (str/blank? q) "No packages yet" (str "No packages match “" q "”"))
+                :description (if (str/blank? q)
+                               "Packages appear here once the registry has synced its feed."
+                               "Search matches package names. Try fewer words, or a prefix such as “hl7 fhir us”.")
+                :action (when-not (str/blank? q) (ui/button :secondary {:href "/"} "Clear search"))})}
+      (for [pkg rows]
+        (ui/tr
+         (ui/td {:wrap? true}
+                [:div {:class "min-w-0"}
+                 [:a {:href (str "/" (:name pkg))
+                      :title (:name pkg)
+                      :class "block truncate font-mono text-[13px] font-medium text-text-primary hover:text-primary hover:underline"}
+                  (:name pkg)]
+                 (when-not (str/blank? (:title pkg))
+                   [:div {:class "typo-ui-caption mt-0.5 truncate text-text-secondary" :title (:title pkg)} (:title pkg)])])
+         (ui/td (version-pill (semver/latest (:versions pkg))))
+         (ui/td {:wrap? true} [:div {:class "flex flex-wrap gap-1"} (fhir-badges (:fhirVersions pkg))])
+         (let [author (first (filter identity (:authors pkg)))]
+           (ui/td {:muted? true} [:span {:title author} author]))
+         (ui/td {:align :right :muted? true} (count (:versions pkg))))))
+     (ui/pager {:path "/" :params {:search q} :page page :per-page page-size
+                :shown (count rows) :total (format-count total) :noun "packages"
+                :has-next? (< (* page page-size) (or total 0))})]))
 
-(comment
-
-
-  )
+(defn packages-view [context request]
+  (let [result (list-packages context request)]
+    (if (= "search-results" (ui/hx-target request))
+      (ui/fragment (packages-results request result))
+      (let [stats (registry-stats context)]
+        (ui/page
+         request {:title "Packages"}
+         (ui/page-header
+          {:title "Packages"
+           :subtitle "FHIR implementation guides and core packages, served over an npm-compatible API."})
+         [:div {:class "-mt-2 mb-6"}
+          (ui/stats
+           (ui/stat "packages" (format-count (:packages stats)))
+           (ui/stat "versions" (format-count (:versions stats)))
+           (ui/stat "canonical resources" (format-count (:canonicals stats))))]
+         (ui/search-form request {:action "/" :placeholder "Search packages by name — e.g. hl7 fhir us core" :autofocus true})
+         (packages-results request result))))))
 
 (defn ^{:http {:path "/"}}
   index
   [context request]
-  (let [packages (search-packages context request)]
-    (if (not (json? request))
-      (packages-view context request packages)
-      {:body packages
-       :headers {"content-type" "application/json"}
-       :status 200})))
+  (if (not (json? request))
+    (packages-view context request)
+    {:body (search-packages context request)
+     :headers {"content-type" "application/json"}
+     :status 200}))
 
 (defn fix-for-npm [p]
   (-> p
@@ -280,87 +310,142 @@
 
   )
 
-(defn copy-block [cmd & [title]]
-  (let [id (str "code-" (gensym))
-        marker-id (str id "-marker")]
-    [:div {:class "mt-4 border border-gray-300 bg-gray-100 rounded-md  text-xs"}
-     (when title [:div {:class "text-xs border-b border-gray-300 text-center text-gray-500 bg-gray-200"} title])
-     [:div {:class "flex items-center"}
-      [:code {:id id :class "flex-1 font-mono py-1 px-4"} cmd]
-      [:a {:class "px-1 py-1 cursor-pointer hover:text-sky-600 rounded-sm"
-           :onclick (format "copyCode('%s','%s')" id marker-id)}
-       [:div {:class "relative"}
-        (ico/clipboard "size-6" :outline)
-        [:div {:id marker-id :class "hidden absolute top-0 left-0"} (ico/check "text-green-600 size-6")]]]]]))
+(def registry-url "https://fs.get-ig.org")
+
+(defn tarball-url [pkg-name version]
+  (str registry-url "/-/" (fhir.registry.index/tgz-filename pkg-name version)))
+
+(defn resources-command [pkg-name version]
+  (format "curl -s %s/rs/%s.ndjson.gz | gunzip | jq '{url, resourceType, version, id}'"
+          registry-url (fhir.registry.index/tgz-stem pkg-name version)))
+
+(def package-json-keys
+  [:name :version :title :description :author :license :type :canonical :url :homepage
+   :fhirVersions :dependencies :date :dist])
+
+(defn external-link [href]
+  (when-not (str/blank? href)
+    [:a {:href href :target "_blank" :rel "noopener" :hx-boost "false"
+         :class "break-all text-text-link hover:text-text-link_hover hover:underline"}
+     href]))
+
+(defn package-details
+  "Sidebar facts shared by the package and package-version pages."
+  [package & extra]
+  (ui/card
+   {:title "Details"}
+   (apply ui/description-list
+          (concat
+           extra
+           ["FHIR"      (when-let [vs (seq (filter identity (:fhirVersions package)))] (str/join ", " vs))
+            "Published" (format-date (:date package))
+            "Author"    (:author package)
+            "License"   (:license package)
+            "Type"      (:type package)
+            "Canonical" (external-link (:canonical package))
+            "Homepage"  (external-link (or (:homepage package) (:url package)))]))))
+
+(defn package-description [package]
+  (if (str/blank? (:description package))
+    [:p {:class "text-sm text-text-tertiary"} "This package has no description."]
+    [:p {:class "typo-body14 max-w-3xl whitespace-pre-line text-fg-secondary"} (:description package)]))
 
 (defn ^{:http {:path "/:package"}}
   package
   [context {{package-name :package} :route-params :as request}]
   (let [package  (get-package context package-name)
         latest-v (get-in package [:dist-tags :latest])]
-    (if-not package
+    (cond
+      (and (nil? package) (json? request))
       {:status 404}
-      (if (not (json? request))
-        (layout
-         context request
-         [:div {:class "p-3"}
-          (uui/breadcramp
-           ["/" "Packages"]
-           ["#" (:name package)])
-          [:div {:class "flex items-top space-x-8"}
-           [:div {:class "py-3 w-3xl" }
-            [:h1.uui {:class "border-b py-2"} (:name package)]
-            (copy-block (str "npm install --registry https://fs.get-ig.org/pkgs " (:name package)) "Install package")
-            (copy-block (format "curl https://fs.get-ig.org/rs/%s | gunzip | jq '{url,resourceType,version, id}'"
-                                (str (fhir.registry.index/tgz-stem (:name package) latest-v) ".ndjson.gz"))
-                        "Get resources")
-            [:p {:class "mt-4 text-gray-600 text-sm w-3xl"}
-             (:description package)]
-            [:b {:class "block mt-4"} "package.json"]
-            (uui/json-block package)]
-           [:div
-            [:h2.uui "Versions"]
-            [:div {:class "divide-y divide-gray-300"}
-             (for [v (:_versions package)]
-               (let [pkg (get-in package [:versions v])]
-                 [:div {:class "py-1"}
-                  [:a {:class "text-sky-600 flex items-center space-x-2" :href (str "/" (:name pkg) "/" (:version pkg))}
-                   (if (= latest-v v)
-                     (ico/star "size-4 text-red-400")
-                     (ico/star "size-4 text-gray-400" :outline))
-                   [:span (:version pkg)]
-                   ]]))]]]])
-        {:body package :status 200}))))
+
+      (nil? package)
+      (ui/not-found request (str "Package “" package-name "”")
+                    "Check the spelling, or search the registry for a similar name.")
+
+      (json? request)
+      {:body package :status 200}
+
+      :else
+      (ui/page
+       request {:title (:name package)}
+       (ui/breadcrumbs ["/" "Packages"] [nil (:name package)])
+       (ui/page-header
+        {:title (:name package)
+         :mono? true
+         :subtitle (:title package)
+         :badges (cons (ui/badge :gray "latest " [:span {:class "font-mono"} latest-v]) (fhir-badges (:fhirVersions package)))
+         :actions [(ui/button :secondary {:href (str "/" (:name package) "/" latest-v)}
+                              "Open " latest-v (ico/arrow-right "size-4" :sm))]})
+       [:div {:class "grid grid-cols-1 gap-8 lg:grid-cols-3"}
+        [:div {:class "min-w-0 space-y-6 lg:col-span-2"}
+         (package-description package)
+         (ui/command "Install" (str "npm install --registry " registry-url "/pkgs " (:name package)))
+         (ui/command "Fetch canonical resources" (resources-command (:name package) latest-v))
+         (ui/json-block package {:title "npm metadata" :first-keys (into package-json-keys [:dist-tags :_versions :versions])})]
+        [:div {:class "space-y-6"}
+         (package-details package "Latest" (version-pill latest-v))
+         (ui/card
+          {:title (str "Versions · " (count (:_versions package)))}
+          [:ul {:class "max-h-[32rem] divide-y divide-border-secondary overflow-y-auto"}
+           (for [v (:_versions package)
+                 :let [pkg (get-in package [:versions v])]]
+             [:li
+              [:a {:href (str "/" (:name pkg) "/" (:version pkg))
+                   :class "flex items-center justify-between gap-3 px-4 py-2 transition-colors hover:bg-bg-secondary"}
+               [:span {:class "flex min-w-0 items-center gap-2"}
+                [:span {:class "truncate font-mono text-[13px] font-medium text-text-primary"} (:version pkg)]
+                (when (= latest-v v) (ui/badge :gray "latest"))]
+               [:span {:class "typo-ui-caption shrink-0 tabular-nums text-text-tertiary"} (format-date (:date pkg))]]])])]]))))
+
+;; ── Package version ─────────────────────────────────────────────────────────
 
 ;; TODO: uui rpc guard with meta on function
 ;; TODO: dsql escape :cammelCase
 ;; TODO: bug with - in package name :(
-(defn package-canonicals [context {{q :search} :query-params} opts]
-  (let [canonicals (->> (pg/execute! context {:dsql {:select [:pg/list :id :url :version :_filename [:pg/sql "\"resourceType\""]]
-                                                    :from :fhir_packages.canonical
-                                                    :where
-                                                     {:search (when (and q (not (str/blank? q)))
-                                                                [:ilike [:pg/sql "url || '|' || coalesce(version,package_version)"]
-                                                                 [:pg/param (str "%" (str/replace q #"\s+" "%") "%")]])
-                                                      :pacakge
-                                                      [:and
-                                                       [:= :package_name (:name opts)]
-                                                       [:= :package_version (:version opts)]]}
-                                                     :limit 100}})
-                       (sort-by :_filename))]
-    [:div {:class "mt-4"}
-     [:table.uui {:class "text-sm"}
-      [:thead [:tr [:th] [:th "resourceType"] [:th "file"]]]
-      [:tbody
-       (for [c canonicals]
-         [:tr
-          [:td (canonical-icon c)]
-          [:td (:resourceType c)]
-          [:td [:a {:title (:_filename c)
-                    :href (str "/canonicals/" (:id c)) :class "text-sky-600"}
-                (str (:url c) "|" (:version c))] ]
-          [:td {:class "text-gray-600"} (:_filename c)]])]]]))
+(defn list-package-canonicals
+  "One page of a package's canonicals, plus one extra row to know whether there is a next page."
+  [context request package]
+  (let [pattern (like-pattern (get-in request [:query-params :search]))
+        page    (current-page request)]
+    (pg/execute! context {:sql (vec (concat
+                                     [(str "
+select id, url, version, _filename, \"resourceType\"
+from fhir_packages.canonical
+where package_name = ? and package_version = ? "
+                                           (when pattern "and url || '|' || coalesce(version,package_version) ilike ? ")
+                                           "order by \"resourceType\", _filename limit ? offset ?")
+                                      (:name package) (:version package)]
+                                     (when pattern [pattern])
+                                     [(inc page-size) (* (dec page) page-size)]))})))
 
+(defn package-canonicals [context request package]
+  (let [q       (get-in request [:query-params :search])
+        page    (current-page request)
+        found   (list-package-canonicals context request package)
+        rows    (take page-size found)
+        path    (str "/" (:name package) "/" (:version package))]
+    [:div#search-results {:class "mt-4"}
+     (ui/table
+      {:columns [{:label "Type" :class "w-56"} {:label "Canonical"} {:label "File" :class "w-80"}]
+       :min-width "min-w-[900px]"
+       :empty (ui/empty-state
+               (if (str/blank? q)
+                 {:title "No canonical resources"
+                  :description "Either this package ships none, or its resources have not been indexed yet."}
+                 {:title (str "No canonicals match “" q "”")
+                  :description "Search matches the canonical URL and version."
+                  :action (ui/button :secondary {:href (ui/url path {:tab "Canonicals"})} "Clear search")}))}
+      (for [c rows]
+        (ui/tr
+         (ui/td (resource-type c))
+         (ui/td [:a {:href (str "/canonicals/" (:id c)) :title (:url c)
+                     :class "text-text-link hover:text-text-link_hover hover:underline"}
+                 (:url c)
+                 (when (:version c) [:span {:class "text-text-tertiary"} "|" (:version c)])])
+         (ui/td {:muted? true :class "font-mono text-[13px]"} [:span {:title (:_filename c)} (:_filename c)]))))
+     (ui/pager {:path path :params {:tab "Canonicals" :search q} :page page :per-page page-size
+                :shown (count rows) :noun "canonicals" :has-next? (> (count found) page-size)})]))
 
 (defn package-dependant [context package]
   (pg/execute!
@@ -373,88 +458,122 @@ group by 1
 order by 1
  " (:name package) (:version package)]}))
 
-(defn package-dependant-view [context request package]
-  (let [dependant (package-dependant context package)]
-    [:div  {:class "mt-4"}
-     (when (empty? dependant)
-       [:div {:class "my-2 text-gray-400"} "No dependant"])
-     [:div {:class "divide-y divide-gray-200 text-sm"}
-      (for [d dependant]
-        (if (= 1 (count (:versions d)))
-          [:a {:class "block py-1 text-sky-600" :href (str "/" (:source_name d) "/" (first (:versions d)))}
-           (str (:source_name d) "@" (first (:versions d)))]
-          [:details
-           [:summary {:class "py-1"} (:source_name d) " (" (count (:versions d)) ")"]
-           [:div {:class "px-4 border-t border-gray-200"}
-            (for [v (reverse (sort (:versions d)))]
-              [:a {:class "block py-1 text-sky-600" :href (str "/" (:source_name d) "/" v)}
-               (str (:source_name d) "@" v)])]]))]]))
+(def dependant-versions-shown 6)
 
+(defn page-of
+  "Slice of an in-memory result for the current page."
+  [request rows]
+  (->> rows (drop (* (dec (current-page request)) page-size)) (take page-size)))
+
+(defn package-dependant-view [context request package]
+  (let [dependant (package-dependant context package)
+        rows      (page-of request dependant)]
+    [:div
+     (ui/table
+      {:columns [{:label "Package" :class "w-96"} {:label "Versions that depend on this"}]
+       :empty (ui/empty-state
+               {:icon (ico/cube "size-5" :outline)
+                :title "Nothing depends on this version"
+                :description "No package in the registry lists this exact version as a dependency."})}
+      (for [d rows
+            :let [versions (reverse (sort semver/semver-comparator (:versions d)))]]
+        (ui/tr
+         (ui/td [:a {:href (str "/" (:source_name d)) :title (:source_name d)
+                     :class "font-mono text-[13px] font-medium text-text-primary hover:text-primary hover:underline"}
+                 (:source_name d)])
+         (ui/td {:wrap? true}
+                [:div {:class "flex flex-wrap items-center gap-x-3 gap-y-1"}
+                 (for [v (take dependant-versions-shown versions)]
+                   [:a {:href (str "/" (:source_name d) "/" v)
+                        :class "font-mono text-[13px] text-text-link hover:text-text-link_hover hover:underline"}
+                    v])
+                 (when (> (count versions) dependant-versions-shown)
+                   [:a {:href (str "/" (:source_name d)) :class "typo-ui-caption text-text-secondary hover:text-text-primary"}
+                    "+" (- (count versions) dependant-versions-shown) " more"])]))))
+     (ui/pager {:path (str "/" (:name package) "/" (:version package)) :params {:tab "Dependant"}
+                :page (current-page request) :per-page page-size
+                :shown (count rows) :total (format-count (count dependant)) :noun "packages"
+                :has-next? (> (count dependant) (* (current-page request) page-size))})]))
 
 (defn package-deps [context package]
   (pg/execute! context {:sql [" select * from fhir_packages.package_dependency where source_name = ? and source_version =?" (:name package) (:version package)]}))
 
 (defn package-default-view [context request package]
-  (let [deps (package-deps context package)]
-    [:div {:class "mt-4"}
-     [:p {:class "mt-4 text-gray-600 text-sm"} (:description package)]
-
-     (copy-block (str "npm install --registry https://fs.get-ig.org/pkgs " (:name package) "@" (:version package)) "Install package")
-     (copy-block (format "curl https://fs.get-ig.org/rs/%s | gunzip | jq '{url,resourceType,version, id}'"
-                         (str (:name package) "-" (:version package) ".ndjson.gz"))
-                 "Get resources")
-     [:b {:class "block mt-4 mb-2"} "Deps"]
-     [:div {:class "divide-y divide-gray-200 text-sm"}
-      (when (empty? deps)
-        [:div {:class "my-2 text-gray-400"} "No deps"])
-      (for [d deps]
-        [:div {:class "py-1 flex items-center space-x-4"}
-         [:a {:class "text-sky-600" :href (str "/" (:destination_name d) "/" (:destination_version d))}
-          (str (:destination_name d) "@" (:destination_version d))]])]
-     [:b {:class "block mt-4 mb-2"} "package.json"]
-     (uui/json-block package)]))
+  (let [deps (sort-by :destination_name (package-deps context package))]
+    [:div {:class "grid grid-cols-1 gap-8 lg:grid-cols-3"}
+     [:div {:class "min-w-0 space-y-6 lg:col-span-2"}
+      (package-description package)
+      (ui/command "Install" (str "npm install --registry " registry-url "/pkgs " (:name package) "@" (:version package)))
+      (ui/command "Fetch canonical resources" (resources-command (:name package) (:version package)))
+      (ui/json-block package {:title "package.json" :first-keys package-json-keys})]
+     [:div {:class "space-y-6"}
+      (package-details package "Version" (version-pill (:version package)))
+      (ui/card
+       {:title (str "Dependencies · " (count deps))}
+       (if (empty? deps)
+         [:p {:class "px-4 py-3 text-sm text-text-secondary"} "This package declares no dependencies."]
+         [:ul {:class "divide-y divide-border-secondary"}
+          (for [d deps]
+            [:li
+             [:a {:href (str "/" (:destination_name d) "/" (:destination_version d))
+                  :class "flex items-center justify-between gap-3 px-4 py-2 transition-colors hover:bg-bg-secondary"}
+              [:span {:class "truncate font-mono text-[13px] font-medium text-text-primary"} (:destination_name d)]
+              [:span {:class "shrink-0 font-mono text-[13px] text-text-secondary"} (:destination_version d)]]])]))]]))
 
 (defn package-canonicals-view [context request package]
-  [:div {:class "mt-4"}
-   (search-input request {:url (str "/" (:name package) "/" (:version package))})
-   [:div#search-results {:class "mt-4"} (package-canonicals context request package)]])
+  [:div
+   (ui/search-form request {:action (str "/" (:name package) "/" (:version package))
+                            :hidden {:tab "Canonicals"}
+                            :placeholder "Filter by canonical URL or version"})
+   (package-canonicals context request package)])
 
 (defn package-header [context request package]
-  [:div
-   (uui/breadcramp ["/" "Packages"] [(str "/" (:name package)) (:name package)] ["#" (:version package)])
-   [:h1.uui {:class  "flex items-center space-x-8 border-b py-2"}
-    [:span {:class "flex-1"} (:name package)  "@" (:version package)]
-    (map (fn [x] [:span {:class "flex items-center"} (ico/fire "size-4") [:span x]]) (:fhirVersions package))
-    [:a {:href (str "https://fs.get-ig.org/-/"
-                    (fhir.registry.index/tgz-filename (:name package) (:version package)))
-         :class "border px-2 py-1 hover:bg-gray-100 rounded border-gray-300 hover:text-sky-600 text-gray-600"}
-     (ico/cloud-arrow-down "size-4")]]
-   ])
+  (list
+   (ui/breadcrumbs ["/" "Packages"] [(str "/" (:name package)) (:name package)] [nil (:version package)])
+   (ui/page-header
+    {:title (:name package)
+     :mono? true
+     :subtitle (:title package)
+     :badges (cons (ui/badge :gray [:span {:class "font-mono"} (:version package)])
+                   (fhir-badges (:fhirVersions package)))
+     :actions [(ui/button :secondary {:href (tarball-url (:name package) (:version package)) :hx-boost "false"}
+                          (ico/arrow-down-tray "size-4" :sm) "Download .tgz")]})))
 
+(defn package-counts [context package]
+  (first (pg/execute! context {:sql ["
+select (select count(*) from fhir_packages.canonical where package_name = ? and package_version = ?) as canonicals,
+       (select count(distinct source_name) from fhir_packages.package_dependency where destination_name = ? and destination_version = ?) as dependants"
+                                     (:name package) (:version package) (:name package) (:version package)]})))
 
 (defn ^{:http {:path "/:package/:version"}}
   package-version
   [context {{package :package version :version} :route-params :as request}]
   (if-let [package   (pg.repo/read context {:table "fhir_packages.package" :match {:name package :version version}})]
-    (let [package          (format-package package)
-          default-view    #(package-default-view context request package)
-          dependant-view  #(package-dependant-view context request package)
-          canonicals-view #(package-canonicals-view context request package)
-          tabs             (fragment-tabs request
-                                          "Package"    default-view
-                                          "Canonicals" canonicals-view
-                                          "Dependant"  dependant-view)]
-      (if (not (json? request))
-        (cond (= "search-results" (uui/hx-target request))
-              (uui/response (package-canonicals context request package))
-              (= "tab" (uui/hx-target request))
-              (uui/response tabs)
-              :else
-              (layout context request [:div {:class "p-3" } (package-header context request package) tabs]))
-        {:body package :status 200}))
-    (if (not (json? request))
-      (layout context request [:div {:class "px-6 text-red-600"} (str package "#" version " not found")])
-      {:status 404})))
+    (let [package (format-package package)]
+      (cond
+        (json? request)
+        {:body package :status 200}
+
+        (= "search-results" (ui/hx-target request))
+        (ui/fragment (package-canonicals context request package))
+
+        :else
+        (let [counts (package-counts context package)
+              tabs   (ui/tabs request
+                              [{:key "Package"    :label "Overview"   :view #(package-default-view context request package)}
+                               {:key "Canonicals" :label "Canonicals" :count (format-count (:canonicals counts))
+                                :view #(package-canonicals-view context request package)}
+                               {:key "Dependant"  :label "Dependents" :count (format-count (:dependants counts))
+                                :view #(package-dependant-view context request package)}])]
+          (if (= "tab" (ui/hx-target request))
+            (ui/fragment tabs)
+            (ui/page request {:title (str (:name package) "@" (:version package))}
+                     (package-header context request package)
+                     tabs)))))
+    (if (json? request)
+      {:status 404}
+      (ui/not-found request (str "Version “" version "” of " package)
+                    (list "See the versions that exist for " (ui/link (str "/" package) package) ".")))))
 
 (defn get-broken-deps [context]
   (pg/execute! context {:sql "
@@ -464,11 +583,6 @@ where p.id is null
 order by d.source_name, d.source_version
 limit 1000
 "}))
-
-(defn parse-int [s default]
-  (if (and s (not (str/blank? s)))
-    (try (Integer/parseInt s) (catch Exception _ default))
-    default))
 
 (def package-name-ext-url    "https://get-ig.org/package-name")
 (def package-version-ext-url "https://get-ig.org/package-version")
@@ -535,57 +649,106 @@ limit 1000
 
 
 
-(defn canonicals-grid [context request canonicals]
-  [:div#search-results {:class "mt-4"}
-   [:table.uui {:class "text-sm"}
-    [:tbody
-     (for [can canonicals]
-       [:tr
-        [:td (canonical-icon can)]
-        [:td (:resourceType can)]
-        [:td [:a {:href (str "/canonicals/" (:id can)) :class "text-sky-700"}
-              (:url can) "|" (or (:version can) (:package_version can))]]
-        [:td (:type can)]
-        [:td [:a {:class "text-sky-700"
-                  :href (str "/" (:package_name can) "/" (:package_version can))}
-              (:package_name can)  "@" (:package_version can)]]
-        ])]]])
+(defn list-canonicals
+  "One page for the HTML list, plus one extra row to know whether there is a next page."
+  [context request]
+  (pg/execute! context {:dsql {:select [:pg/list :id :url :version :package_name :package_version :_filename [:pg/sql "\"resourceType\""]]
+                               :from :fhir_packages.canonical
+                               :where (canonicals-where request)
+                               :limit (inc page-size)
+                               :offset (* (dec (current-page request)) page-size)}}))
+
+(def resource-type-options
+  (into [["" "All resource types"]]
+        (map (fn [t] [t t]))
+        ["StructureDefinition" "ValueSet" "CodeSystem" "SearchParameter" "ConceptMap" "NamingSystem"
+         "StructureMap" "OperationDefinition" "CapabilityStatement" "ImplementationGuide" "Questionnaire"
+         "MessageDefinition" "Library" "Measure" "PlanDefinition" "ActivityDefinition"]))
+
+(defn canonicals-results [request found]
+  (let [{q :search r-type :resource-type} (:query-params request)
+        filtered? (some #(not (str/blank? %)) [q r-type])
+        rows (take page-size found)]
+    [:div#search-results {:class "mt-4"}
+     (ui/table
+      {:columns [{:label "Type" :class "w-56"} {:label "Canonical"} {:label "Package" :class "w-80"}]
+       :min-width "min-w-[900px]"
+       :empty (ui/empty-state
+               (if filtered?
+                 {:title "No canonicals match these filters"
+                  :description "Search matches the canonical URL and version. Try part of the URL, such as “us-core-patient”."
+                  :action (ui/button :secondary {:href "/canonicals"} "Clear filters")}
+                 {:title "No canonical resources yet"
+                  :description "Resources appear here once packages have been indexed."}))}
+      (for [can rows]
+        (ui/tr
+         (ui/td (resource-type can))
+         (ui/td [:a {:href (str "/canonicals/" (:id can)) :title (:url can)
+                     :class "text-text-link hover:text-text-link_hover hover:underline"}
+                 (:url can)
+                 [:span {:class "text-text-tertiary"} "|" (or (:version can) (:package_version can))]])
+         (ui/td (package-ref (:package_name can) (:package_version can))))))
+     (ui/pager {:path "/canonicals" :params {:search q :resource-type r-type}
+                :page (current-page request) :per-page page-size
+                :shown (count rows) :noun "canonicals" :has-next? (> (count found) page-size)})]))
 
 (defn ^{:http {:path "/canonicals"}}
   canonicals
   [context request]
-  (let [canonicals (search-canonicals context request)]
-    (cond
-      (json? request)
-      {:status 200
-       :headers {"content-type" "application/json"}
-       :body {:total (count-canonicals context request)
-              :canonicals (mapv add-package-meta (search-canonicals-full context request))}}
+  (cond
+    (json? request)
+    {:status 200
+     :headers {"content-type" "application/json"}
+     :body {:total (count-canonicals context request)
+            :canonicals (mapv add-package-meta (search-canonicals-full context request))}}
 
-      (uui/hx-target request)
-      (uui/response (canonicals-grid context request canonicals))
+    (= "search-results" (ui/hx-target request))
+    (ui/fragment (canonicals-results request (list-canonicals context request)))
 
-      :else
-      (layout
-       context request
-       [:div {:class "p-3" }
-        (search-input request {:url "/canonicals" :placeholder "Search with prefix: hl7 fhir r5"})
-        (canonicals-grid context request canonicals)]))))
+    :else
+    (ui/page
+     request {:title "Canonicals"}
+     (ui/page-header
+      {:title "Canonicals"
+       :subtitle "Every conformance resource in the registry — profiles, value sets, code systems and more — searchable by canonical URL."})
+     (ui/search-form request {:action "/canonicals"
+                              :placeholder "Search by canonical URL or version — e.g. us-core-patient 8.0"
+                              :autofocus true
+                              :filters [(ui/select {:name "resource-type"
+                                                    :label "Resource type"
+                                                    :options resource-type-options
+                                                    :value (get-in request [:query-params :resource-type])})]})
+     (canonicals-results request (list-canonicals context request)))))
 
+
+(defn canonical-versions [context canonical]
+  (pg/execute! context {:sql ["select id, url, version,  package_name, package_version, version from fhir_packages.canonical where url = ?  order by version, package_name desc limit 100" (:url canonical)]}))
 
 (defn other-canonical-versions [context canonical]
-  (let [versions (pg/execute! context {:sql ["select id, url, version,  package_name, package_version, version from fhir_packages.canonical where url = ?  order by version, package_name desc limit 100" (:url canonical)]})]
-    [:form {:action (str "/canonicals/compare")}
-     [:div {:class "my-2"}
-       [:button {:class "cursor-pointer text-xs border px-2 py-1 bg-gray-500 text-white rounded hover:bg-gray-600"} "Compare"]]
-     [:table.uui {:class "text-sm"}
-      [:thead [:tr [:th "url"] [:th "version"] [:th "package_name"] [:th "package_version"]]]
-      [:tbody
-       (for [v versions]
-         [:tr
-          [:td [:input {:name "canonicals" :type "checkbox" :checked (true? (= (:id canonical) (:id v))) :value (:id v)}]]
-          [:td [:a {:class "text-sky-600" :href (str "/canonicals/" (:id v))} (:url v)]]
-          [:td (:version v)] [:td (:package_name v)] [:td (:package_version v)]])]]]))
+  (let [versions (->> (canonical-versions context canonical)
+                      (sort-by #(or (:version %) (:package_version %) "") semver/semver-comparator)
+                      (reverse))]
+    [:form {:action "/canonicals/compare" :method "get"}
+     [:div {:class "mb-4 flex flex-wrap items-center justify-between gap-3"}
+      [:p {:class "text-sm text-text-secondary"}
+       "The same canonical URL published in " [:span {:class "font-medium text-text-primary"} (count versions)]
+       " package versions. Select two or more to compare them field by field."]
+      (ui/button :primary {:type "submit"} (ico/arrows-right-left "size-4" :sm) "Compare selected")]
+     (ui/table
+      {:columns [{:label nil :class "w-12"} {:label "Version" :class "w-72"} {:label "Package"}]
+       :min-width "min-w-[560px]"}
+      (for [v versions
+            :let [input-id (str "cmp-" (:id v))
+                  current? (= (:id canonical) (:id v))]]
+        (ui/tr
+         (ui/td {:wrap? true} [:input {:id input-id :name "canonicals" :type "checkbox" :value (:id v) :checked current?
+                         :class "size-4 cursor-pointer rounded border-border-primary accent-primary"}])
+         (ui/td {:wrap? true} [:label {:for input-id :class "flex cursor-pointer items-center gap-2"}
+                 [:a {:href (str "/canonicals/" (:id v))
+                      :class "font-mono text-[13px] font-medium text-text-primary hover:text-primary hover:underline"}
+                  (or (:version v) "—")]
+                 (when current? (ui/badge :gray "viewing"))])
+         (ui/td (package-ref (:package_name v) (:package_version v))))))]))
 
 (comment
 
@@ -593,13 +756,26 @@ limit 1000
 
   )
 
+(def canonical-json-keys
+  [:resourceType :id :url :version :name :title :status :kind :type :abstract :baseDefinition :derivation
+   :date :publisher :description :fhirVersion])
+
+(defn status-badge [status]
+  (when-not (str/blank? status)
+    (ui/badge (case status "active" :success "draft" :warning "retired" :error :gray) status)))
+
 (defn ^{:http {:path "/canonicals/:id"}}
   show-canonical
   [context {{id :id} :route-params :as request}]
   (let [canonical (pg.repo/read context {:table :fhir_packages.canonical :match {:id id}})]
     (cond
-      (nil? canonical)
+      (and (nil? canonical) (json? request))
       {:status 404}
+
+      (nil? canonical)
+      (ui/not-found request "This canonical resource"
+                    (list "It may belong to a package version that was re-indexed. "
+                          (ui/link "/canonicals" "Search all canonicals") " to find it again."))
 
       (json? request)
       {:status 200
@@ -607,22 +783,43 @@ limit 1000
        :body (add-package-meta canonical)}
 
       :else
-      (let [schema-view #(uui/yaml-block (fhir.schema.translate/translate canonical))
-            tabs-view (fragment-tabs request
-                            "JSON" #(uui/json-block canonical)
-                            "FHIR Schema" schema-view
-                            "Other Versions" #(other-canonical-versions context canonical))]
-        (if (= "tab" (uui/hx-target request))
-          (uui/response tabs-view)
-          (layout
-           context request
-           [:div {:class "p-3" }
-            (uui/breadcramp
-             ["/" "Packages"]
-             [(str "/" (:package_name canonical) "/" (:package_version canonical))
-              (str (:package_name canonical) "@" (:package_version canonical))]
-             ["#" (:url canonical)])
-            [:div {:class "mt-4"} tabs-view ]]))))))
+      (let [resource  (dissoc canonical :package_name :package_version :_filename)
+            tabs-view (ui/tabs request
+                               [{:key "JSON" :label "JSON"
+                                 :view #(ui/json-block resource {:title (or (:_filename canonical) "JSON") :first-keys canonical-json-keys})}
+                                {:key "FHIR Schema" :label "FHIR Schema"
+                                 :view #(ui/yaml-block (fhir.schema.translate/translate canonical)
+                                                       {:title "FHIR Schema" :first-keys [:url :name :type :kind :derivation :base :version]})}
+                                {:key "Other Versions" :label "Other versions"
+                                 :view #(other-canonical-versions context canonical)}])]
+        (if (= "tab" (ui/hx-target request))
+          (ui/fragment tabs-view)
+          (ui/page
+           request {:title (or (:name canonical) (:url canonical))}
+           (ui/breadcrumbs
+            ["/" "Packages"]
+            [(str "/" (:package_name canonical)) (:package_name canonical)]
+            [(str "/" (:package_name canonical) "/" (:package_version canonical) "?tab=Canonicals") (:package_version canonical)]
+            [nil (or (:name canonical) (:id canonical))])
+           (ui/page-header
+            {:title (or (:title canonical) (:name canonical) (:url canonical))
+             :badges [(ui/badge :gray (resource-type canonical))
+                      (when (:version canonical) (ui/badge :gray [:span {:class "font-mono"} (:version canonical)]))
+                      (status-badge (:status canonical))]})
+           [:div {:class "-mt-2 mb-6 space-y-4"}
+            (let [url-id (str "url-" (gensym))]
+              [:div {:class "flex max-w-full items-center gap-1"}
+               [:code {:id url-id :class "typo-code min-w-0 truncate text-fg-secondary"} (:url canonical)]
+               (ui/copy-button url-id)])
+            (ui/stats
+             [:div {:class "flex items-baseline gap-2"}
+              [:dt {:class "text-sm text-text-secondary"} "Package"]
+              [:dd (package-ref (:package_name canonical) (:package_version canonical))]]
+             (when (:_filename canonical)
+               [:div {:class "flex items-baseline gap-2"}
+                [:dt {:class "text-sm text-text-secondary"} "File"]
+                [:dd {:class "font-mono text-[13px] text-fg-secondary"} (:_filename canonical)]]))]
+           tabs-view))))))
 
 
 (defn all-keys [xs]
@@ -643,45 +840,131 @@ limit 1000
 (defn versioned-vals [canonicals k]
   (->> canonicals
        (reduce (fn [acc c]
-                 (update acc (get-in c [:keypath k]) (fn [x] (conj (or x #{}) (:version c)))))
+                 (update acc (get-in c [:keypath k]) (fn [x] (conj (or x #{}) (:label c)))))
                {})))
+
+(defn compare-labels
+  "Labels the compared resources by version; when two share a version the package is added to tell them apart."
+  [canonicals]
+  (let [unique? (or (empty? canonicals) (apply distinct? (map :version canonicals)))]
+    (mapv (fn [c]
+            (assoc c :label (if (and unique? (:version c))
+                              (:version c)
+                              (str (or (:version c) "—") " · " (:package_name c) "@" (:package_version c)))))
+          canonicals)))
 
 (defn ^{:http {:path "/canonicals/compare"}}
   canonicals-compare
   [context request]
-  (let [canonical-ids (:canonicals (:query-params request))
-        canonicals (pg.repo/select context {:table :fhir_packages.canonical :where [:in :id [:pg/params-list  canonical-ids]]})
+  (let [ids (:canonicals (:query-params request))
+        canonical-ids (cond (nil? ids) [] (string? ids) [ids] :else (vec ids))
+        canonicals (when (seq canonical-ids)
+                     (pg.repo/select context {:table :fhir_packages.canonical :where [:in :id [:pg/params-list canonical-ids]]}))
         canonicals (->> canonicals
                         (mapv (fn [c] (fhir.schema.translate/translate c)))
-                        (mapv (fn [c] (assoc c :keypath (keypathify {} [] (dissoc c :version :package_version :package_name))))))]
-    (layout
-     context request
-     [:div {:class "p-3" }
-      [:h1.uui "Compare Canonicals: " (:url (first canonicals))]
-      [:div {:class "mt-4"}
-       [:div {:class "text-sm"}
-        (for [k (->> canonicals (map :keypath) (all-keys) (sort-by #(str/join "." %))) ]
-          (when-not  false #_(= 1 (count (into #{} (map #(get-in % [:keypath k]) canonicals))))
-            [:div {:class "py-1 pb-2"}
-             [:div {:class "py-1 border-b border-gray-200"}
-              [:span {:class "text-gray-600"} (str/join "." (map name (butlast k))) ]
-              [:b {:class "text-gray-700 font-medium"} "." (name (last k)) ] ]
-             [:div {:class "pl-8 space-y-1 text-xs mt-2"}
-              (for [[v versions] (versioned-vals canonicals k)]
-                [:div  {:class "flex items-center border border-gray-200 rounded-sm"}
-                 [:div  {:class "bg-gray-50 px-2 py-0.5 border-r border-gray-100 min-w-34"} (str/join ", " versions)]
-                 [:div {:class "px-2 py-0.5 "} (str (or v "~"))]
-                 ])]]))]]])))
+                        (compare-labels)
+                        (mapv (fn [c] (assoc c :keypath (keypathify {} [] (dissoc c :version :package_version :package_name :label))))))
+        paths (->> canonicals (map :keypath) (all-keys) (sort-by #(str/join "." (map name %))))
+        rows  (for [k paths
+                    :let [groups (versioned-vals canonicals k)]]
+                {:path k
+                 :groups groups
+                 :same? (and (= 1 (count groups)) (= (count canonicals) (count (first (vals groups)))))})
+        differing (count (remove :same? rows))
+        url   (:url (first canonicals))]
+    (ui/page
+     request {:title "Compare canonicals"}
+     (ui/breadcrumbs ["/canonicals" "Canonicals"] [nil "Compare"])
+     (if (< (count canonicals) 2)
+       (ui/alert :warning "Select at least two versions to compare"
+                 "Open a canonical resource, go to “Other versions” and tick the versions you want side by side.")
+       (list
+        (ui/page-header
+         {:title "Compare versions"
+          :badges (for [c canonicals] (ui/badge :gray [:span {:class "font-mono"} (:label c)]))})
+        [:div {:class "-mt-2 mb-6 flex flex-wrap items-center justify-between gap-4"}
+         [:code {:class "typo-code min-w-0 truncate text-fg-secondary"} url]
+         [:div {:class "flex items-center gap-4"}
+          (if (zero? differing)
+            (ui/badge :success "Identical")
+            (ui/badge :warning (str differing (if (= 1 differing) " field differs" " fields differ"))))
+          [:label {:class "flex cursor-pointer items-center gap-2 text-sm text-fg-secondary"}
+           [:input {:type "checkbox" :checked (pos? differing)
+                    :class "size-4 cursor-pointer rounded border-border-primary accent-primary"
+                    :onchange "document.getElementById('compare').classList.toggle('only-diff', this.checked)"}]
+           "Only show differences"]]]
+        (when (zero? differing)
+          [:div {:class "mb-4"}
+           (ui/alert :info "No differences"
+                     (str "These " (count canonicals) " versions translate to the same FHIR Schema, field for field. All fields are listed below."))])
+        [:div#compare {:class (when (pos? differing) "only-diff")}
+         (ui/table
+          {:columns [{:label "Path" :class "w-1/3"} {:label "Value by version"}]
+           :min-width "min-w-[640px]"}
+          (for [{k :path :keys [groups same?]} rows]
+            [:tr (cond-> {:class "align-top"} same? (assoc :data-same "true"))
+             (ui/td {:wrap? true :class "align-top"}
+                    ;; <wbr> after each dot: long paths wrap between segments, not mid-word
+                    [:span {:class "font-mono text-[13px]"}
+                     (for [segment (butlast k)]
+                       (list [:span {:class "text-text-secondary"} (name segment) "."] [:wbr]))
+                     [:span {:class "font-medium text-text-primary"} (name (last k))]])
+             (ui/td {:wrap? true :class "align-top"}
+                    [:div {:class "space-y-1.5"}
+                     (for [[v versions] (sort-by (comp str key) groups)]
+                       [:div {:class "flex items-start gap-3"}
+                        [:div {:class "flex w-44 shrink-0 flex-wrap gap-1"}
+                         (for [label (sort versions)]
+                           (ui/badge (if same? :gray :warning) [:span {:class "font-mono"} label]))]
+                        (if (nil? v)
+                          [:span {:class "text-sm text-text-tertiary"} "not set"]
+                          [:span {:class "break-all font-mono text-[13px] text-text-primary"} (str v)])])])]))
+         [:p {:class "mt-4 hidden text-sm text-text-secondary [.only-diff_&]:block"}
+          "Fields that are identical in every version are hidden."]])))))
 
+
+(def import-log-size 200)
+
+(defn format-relative-time
+  [^java.time.Instant instant]
+  (let [now (java.time.Instant/now)
+        duration (java.time.Duration/between instant now)
+        minutes-ago (.toMinutes duration)
+        hours-ago (.toHours duration)
+        days-ago (.toDays duration)]
+    (cond
+      (< minutes-ago 1) "just now"
+      (< minutes-ago 60) (format "%d %s ago" minutes-ago (if (= 1 minutes-ago) "minute" "minutes"))
+      (< hours-ago 24) (format "%d %s ago" hours-ago (if (= 1 hours-ago) "hour" "hours"))
+      (< days-ago 3) (format "%d %s ago" days-ago (if (= 1 days-ago) "day" "days"))
+      :else (first (str/split (str instant) #"T")))))
 
 (defn ^{:http {:path "/timeline"}}
   timeline
   [context request]
-  (let [broken-deps (get-broken-deps context)]
-    (layout
-     context request
-     [:div {:class "p-3"}
-      [:h1.uui "TBD"]])))
+  (let [packages (pg/execute! context {:sql ["select * from fhir_packages.import order by lsn desc limit ?" import-log-size]})]
+    (ui/page
+     request {:title "Timeline"}
+     (ui/page-header
+      {:title "Timeline"
+       :subtitle (str "The " import-log-size " most recent package imports. A package is searchable as soon as it is imported; its canonical resources follow once they are indexed.")})
+     (ui/table
+      {:columns [{:label "LSN" :class "w-24"} {:label "Package"} {:label "Resources" :class "w-36"}
+                 {:label "Imported" :class "w-44" :align :right}]
+       :min-width "min-w-[640px]"
+       :empty (ui/empty-state {:icon (ico/clock "size-5" :outline)
+                               :title "Nothing imported yet"
+                               :description "Imports show up here as the registry syncs its package feed."})}
+      (for [pkg packages
+            :let [at (some-> (:created_at pkg) (.toInstant))]]
+        (ui/tr
+         (ui/td {:muted? true :class "font-mono text-[13px] tabular-nums"} (:lsn pkg))
+         (ui/td (package-ref (:name pkg) (:version pkg)))
+         (ui/td {:wrap? true} (if (:resources_loaded pkg)
+                  (ui/badge :success (ico/check "size-3" :xs) "Indexed")
+                  (ui/badge :warning "Pending")))
+         (ui/td {:align :right :muted? true}
+                (when at [:time {:datetime (str at) :title (str at)} (format-relative-time at)]))))))))
 
 
 (defn ^{:http {:path "/healthz"}}
@@ -720,19 +1003,31 @@ limit 1000
   problems
   [context request]
   (let [broken-deps (get-broken-deps context)]
-    (layout
-     context request
-     [:div {:class "p-3" }
-      [:h1.uui "Broken package deps"]
-      [:table.uui {:class "mt-4 text-xs"}
-       [:tbody
-        (for [dep broken-deps]
-          [:tr {:class "border-b border-gray-200"}
-           [:td [:a {:class "text-sky-600"
-                     :href (str "/" (:source_name dep) "/" (:source_version dep))}
-                 (:source_name dep) "@" (:source_version dep)]]
-           [:td {:class "py-1 text-gray-600"} "->"]
-           [:td {:class "py-1 text-red-600"} (:destination_name dep) "@" (:destination_version dep)]])]]])))
+    (ui/page
+     request {:title "Problems"}
+     (ui/page-header
+      {:title "Problems"
+       :subtitle "Dependencies that point at a package version the registry does not have. Installing the package on the left will fail to resolve the one on the right."
+       :badges [(if (empty? broken-deps)
+                  (ui/badge :success "All dependencies resolve")
+                  (ui/badge :error (format-count (count broken-deps)) (when (= 1000 (count broken-deps)) "+") " broken"))]})
+     (ui/table
+      {:columns [{:label "Package"} {:label nil :class "w-12"} {:label "Missing dependency"}]
+       :min-width "min-w-[640px]"
+       :empty (ui/empty-state {:icon (ico/check-circle "size-5" :outline)
+                               :title "No broken dependencies"
+                               :description "Every dependency declared by a package resolves to a version in the registry."})}
+      (for [dep (page-of request broken-deps)]
+        (ui/tr
+         (ui/td (package-ref (:source_name dep) (:source_version dep)))
+         (ui/td {:wrap? true} (ico/arrow-right "size-4 text-text-tertiary" :sm))
+         (ui/td [:span {:class "font-mono text-[13px] text-text-error-secondary"}
+                 (:destination_name dep) [:span {:class "opacity-60"} "@"] (:destination_version dep)]))))
+     (ui/pager {:path "/problems" :page (current-page request) :per-page page-size
+                :shown (count (page-of request broken-deps))
+                :total (str (format-count (count broken-deps)) (when (= 1000 (count broken-deps)) "+"))
+                :noun "broken dependencies"
+                :has-next? (> (count broken-deps) (* (current-page request) page-size))}))))
 
 (defn decode-base64-to-file
   "Decodes a base64 string and writes it to a file.
@@ -801,42 +1096,6 @@ limit 1000
   [context request]
   {:status 200
    :body {}})
-
-(defn format-relative-time
-  [^java.time.Instant instant]
-  (let [now (java.time.Instant/now)
-        duration (java.time.Duration/between instant now)
-        minutes-ago (.toMinutes duration)
-        hours-ago (.toHours duration)
-        days-ago (.toDays duration)]
-    (cond
-      (< minutes-ago 1) "just now"
-      (< minutes-ago 60) (format "%d %s ago" minutes-ago (if (= 1 minutes-ago) "minute" "minutes"))
-      (< hours-ago 24) (format "%d %s ago" hours-ago (if (= 1 hours-ago) "hour" "hours"))
-      (< days-ago 3) (format "%d %s ago" days-ago (if (= 1 days-ago) "day" "days"))
-      :else (first (str/split (str instant) #"T")))))
-
-(defn ^{:http {:path "/timeline"}}
-  timeline
-  [context request]
-  (let [packages (pg/execute! context {:sql "select * from fhir_packages.import order by lsn desc limit 200"})]
-    (layout
-     context request
-     [:div {:class "p-3"}
-      [:h1.uui {:class "py-2 border-b"} "Timeline"]
-      [:table.uui {:class "mt-4"}
-       [:thead
-        [:tr [:th "lsn"] [:th "package"] [:th {:title "resources loaded"} "rs"] [:th "when?"]]]
-       [:tbody
-        (for [pkg packages]
-          [:tr
-           [:td (:lsn pkg)]
-           [:td [:a {:class "text-sky-600" :href (str "/" (:name pkg) "/" (:version pkg))}
-                 (:name pkg) "@" (:version pkg)]]
-           [:td {:title "resources loaded?"}
-            (if (:resources_loaded pkg) (ico/check-circle "size-4 text-green-600" :outline) "-")]
-           [:td (format-relative-time (.toInstant (:created_at pkg)))]])]]])))
-
 
 (system/defstart
   [context config]
