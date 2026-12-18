@@ -2,6 +2,7 @@
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [clojure.string :as str]
             [fhir.registry :as registry]
+            [fhir.registry.ui :as ui]
             [pg]
             [pg.repo]
             [pg.docker :as pgd]
@@ -310,3 +311,39 @@
              (map :id (registry/canonical-versions *context* {:url order-url})))))
     (finally
       (delete-order-fixtures!))))
+
+(defn asset-request [version & path]
+  {:uri (str "/assets/" version "/" (str/join "/" path))
+   :route-params {:version version :path* (vec path)}})
+
+(deftest assets-test
+  (let [v (ui/asset-version)]
+    (testing "the current version is cached for a year without revalidation"
+      (let [resp (registry/assets *context* (asset-request v "app.build.css"))]
+        (is (= 200 (:status resp)))
+        (is (= "public, max-age=31536000, immutable" (get-in resp [:headers "Cache-Control"])))
+        (is (re-find #"^text/css; charset=utf-8" (get-in resp [:headers "Content-Type"])))))
+
+    (testing "fonts are served under the same version"
+      (let [resp (registry/assets *context* (asset-request v "fonts" "inter-latin.woff2"))]
+        (is (= 200 (:status resp)))
+        (is (= "font/woff2" (get-in resp [:headers "Content-Type"])))
+        (is (re-find #"immutable" (get-in resp [:headers "Cache-Control"])))))
+
+    (testing "an old version gets the current file, not cached"
+      (let [resp (registry/assets *context* (asset-request "000000000000" "app.js"))]
+        (is (= 200 (:status resp)))
+        (is (= "no-cache" (get-in resp [:headers "Cache-Control"])))))
+
+    (testing "missing files and paths outside public are not found"
+      (is (= 404 (:status (registry/assets *context* (asset-request v "nope.js")))))
+      (is (= 404 (:status (registry/assets *context* (asset-request v ".." "migrations" "20250319221414_fhir_packages.sql"))))))
+
+    (testing "the version follows the content"
+      (is (re-matches #"[0-9a-f]{12}" v))
+      (is (= (str "/assets/" v "/app.js") (ui/asset-url "app.js"))))
+
+    (testing "the stylesheet loads fonts relative to itself"
+      (let [css (slurp (clojure.java.io/resource "public/app.build.css"))]
+        (is (not (str/includes? css "/static/fonts/")))
+        (is (str/includes? css "url(fonts/inter-latin.woff2)"))))))

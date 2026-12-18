@@ -13,6 +13,7 @@
   (:require
    [cheshire.core :as json]
    [clj-yaml.core :as yaml]
+   [clojure.java.io :as io]
    [clojure.string :as str]
    [hiccup2.core :as h]
    [ring.util.codec :as codec]
@@ -26,6 +27,41 @@
   "Joins class fragments, skipping nils: (cls \"a\" (when x \"b\"))."
   [& parts]
   (str/join " " (remove str/blank? (flatten parts))))
+
+;; ── Static assets ───────────────────────────────────────────────────────────
+
+(def asset-files
+  "Files under resources/public that pages load from /assets/<version>/. The
+  version is a hash of their content, so browsers may cache these URLs forever.
+  The stylesheet refers to the fonts by relative URL, so they share its version."
+  ["app.build.css" "app.js" "htmx.min.js"
+   "fonts/inter-latin.woff2" "fonts/inter-latin-ext.woff2" "fonts/inter-cyrillic.woff2"
+   "fonts/jetbrains-mono-latin.woff2" "fonts/jetbrains-mono-latin-ext.woff2"
+   "fonts/jetbrains-mono-cyrillic.woff2"])
+
+(defn- content-hash [urls]
+  (let [md (java.security.MessageDigest/getInstance "SHA-256")]
+    (doseq [^java.net.URL url urls]
+      (with-open [in (io/input-stream url)]
+        (.update md (.readAllBytes in))))
+    (subs (format "%064x" (BigInteger. 1 (.digest md))) 0 12)))
+
+(def ^:private version-cache (atom nil))
+
+(defn asset-version
+  "Hash of the asset files. In the jar they never change, so it is computed once;
+  from source files (development) it is recomputed when a file's mtime changes."
+  []
+  (let [urls  (keep #(io/resource (str "public/" %)) asset-files)
+        stamp (when (some #(= "file" (.getProtocol ^java.net.URL %)) urls)
+                (mapv #(.lastModified (io/file %)) urls))
+        {cached-stamp :stamp v :version} @version-cache]
+    (if (and v (= stamp cached-stamp))
+      v
+      (:version (reset! version-cache {:stamp stamp :version (content-hash urls)})))))
+
+(defn asset-url [path]
+  (str "/assets/" (asset-version) "/" path))
 
 ;; ── Responses ───────────────────────────────────────────────────────────────
 
@@ -181,10 +217,10 @@
     [:meta {:name "viewport" :content "width=device-width, initial-scale=1"}]
     [:title (if title (str title " · " app-name) app-name)]
     [:link {:rel "icon" :href favicon}]
-    [:link {:rel "preload" :href "/static/fonts/inter-latin.woff2" :as "font" :type "font/woff2" :crossorigin "anonymous"}]
-    [:link {:rel "stylesheet" :href "/static/app.build.css"}]
-    [:script {:src "/static/htmx.min.js"}]
-    [:script {:src "/static/app.js"}]]
+    [:link {:rel "preload" :href (asset-url "fonts/inter-latin.woff2") :as "font" :type "font/woff2" :crossorigin "anonymous"}]
+    [:link {:rel "stylesheet" :href (asset-url "app.build.css")}]
+    [:script {:src (asset-url "htmx.min.js")}]
+    [:script {:src (asset-url "app.js")}]]
    [:body {:hx-boost "true"}
     [:a {:href "#main"
          :class "sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-2 focus:z-50 focus:rounded-md focus:bg-bg-primary focus:px-3 focus:py-2 focus:shadow-dropdown"}

@@ -13,6 +13,8 @@
    [clojure.string :as str]
    [clojure.set]
    [ring.middleware.multipart-params :as multipart]
+   [ring.middleware.content-type]
+   [ring.util.response]
    [clojure.walk]
    [fhir.registry.gcs :as gcs]
    [fhir.registry.legacy]
@@ -975,6 +977,23 @@ limit 1000
 
 ;; Rules for crawlers. Tabs are plain links (?tab=...), so without these rules
 ;; a crawler fetches every page once per tab; SEO link crawlers bring no visitors.
+;; Versioned static files (see ui/asset-url). The URL changes with the content,
+;; so a matching version is cached by browsers for a year without revalidation.
+;; An old version (a page rendered before a deploy) gets the current file, uncached.
+(defn ^{:http {:path "/assets/:version/:path*"}}
+  assets
+  [_context {{version :version path :path*} :route-params :as request}]
+  (if-let [response (ring.util.response/resource-response (str/join "/" path) {:root "public"})]
+    (let [response (ring.middleware.content-type/content-type-response response request)
+          text? (re-find #"^(text/|application/javascript)" (str (get-in response [:headers "Content-Type"])))]
+      (cond-> (ring.util.response/header
+               response "Cache-Control"
+               (if (= version (ui/asset-version))
+                 "public, max-age=31536000, immutable"
+                 "no-cache"))
+        text? (ring.util.response/charset "utf-8")))
+    {:status 404}))
+
 (def robots-txt
   (str/join
    "\n"
