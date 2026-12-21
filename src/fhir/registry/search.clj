@@ -8,8 +8,10 @@
   orders them by text relevance × authority.
 
   fhir_packages.canonical_concept holds the codes and displays of the copy that represents
-  each CodeSystem and ValueSet, one row per concept. A query that is a code, or words of a
-  display, also finds the resources that hold such a concept.
+  each CodeSystem and ValueSet, one row per concept, and canonical_search.concept_words the
+  words of their displays. A query that is a code, or words of a display, also finds the
+  resources that hold such a concept. The words are on the document, so that finding them reads
+  one index: the concepts themselves are read only for the resources on the page.
 
   The table is only ever changed by `refresh!`, called from the canonicals sync job.
   A newly loaded package touches only the URLs it holds or points at; once a day
@@ -53,9 +55,18 @@
   0.1)
 
 (def concept-hit-limit
-  "At most this many concept rows are looked at per query, for the code and for the display each.
-  A word common enough to exceed it is found through names and titles anyway."
+  "At most this many concepts whose code is the query are looked at per query."
   20000)
+
+(def concept-count-limit
+  "Matching concepts are counted for the resources on the page only, and only up to this many:
+  a resource on the page may hold hundreds of thousands of concepts."
+  100)
+
+(def max-concept-words
+  "At most this many distinct words of concept displays are kept per resource. The largest
+  value set holds about 40 thousand; a tsvector cannot exceed one megabyte."
+  50000)
 
 (def concept-examples
   "How many matching concepts a result shows."
@@ -264,10 +275,21 @@ where d.url = s.url
 (def max-display-length 500)
 (def concept-batch-size 500)
 
+(defn- concept-words-sql
+  "Selects (doc_id, words) from `concepts`, a query of (doc_id, display): the distinct words of
+  the displays of each resource. Words, not text: a resource with a hundred thousand concepts
+  repeats the same few thousand words."
+  [concepts]
+  (str "
+  select t.doc_id, array_to_tsvector((array_agg(distinct w.lexeme))[1:" max-concept-words "]) as words
+  from (" concepts ") t(doc_id, display)
+  cross join lateral unnest(tsvector_to_array(to_tsvector('english', t.display))) as w(lexeme)
+  group by t.doc_id"))
+
 (def ^:private sync-concepts-sql
   "Takes a batch of CodeSystem and ValueSet documents whose concepts were not read from their
-  current copy, and replaces their concepts. One statement, so one snapshot: the delete does not
-  see what the insert adds."
+  current copy, and replaces their concepts and the words of their displays. One statement,
+  so one snapshot: the delete does not see what the insert adds."
   (str "
 with batch as (
   select s.id, s.url, s.canonical_id, s.\"resourceType\" as rt
@@ -308,10 +330,13 @@ ins as (
   ) t
   where t.code is not null and t.code <> '' and length(t.code) <= " max-code-length "
   order by b.id, t.system, t.code, (t.display is null), t.display
-  returning 1),
+  returning doc_id, display),
+words as (" (concept-words-sql "select doc_id, display from ins") "),
 upd as (
-  update fhir_packages.canonical_search s set concepts_of = b.canonical_id
-  from batch b where s.id = b.id
+  update fhir_packages.canonical_search s
+  set concepts_of = b.canonical_id, concept_words = coalesce(w.words, ''::tsvector)
+  from batch b left join words w on w.doc_id = b.id
+  where s.id = b.id
   returning 1)
 select (select count(*) from upd) as docs, (select count(*) from ins) as concepts"))
 
@@ -326,6 +351,34 @@ select (select count(*) from upd) as docs, (select count(*) from ins) as concept
       (if (pos? (:docs r))
         (recur (+ docs (:docs r)) (+ concepts (:concepts r)))
         {:docs docs :concepts concepts}))))
+
+(def ^:private fill-concept-words-sql
+  "Takes a batch of documents whose concepts were read before their words were kept, and
+  works the words out from the concepts already stored."
+  (str "
+with batch as (
+  select s.id
+  from fhir_packages.canonical_search s
+  where s.\"resourceType\" in ('CodeSystem', 'ValueSet') and s.concept_words is null
+    and s.concepts_of is not distinct from s.canonical_id
+  order by s.id
+  limit ?
+  for update of s skip locked),
+words as (" (concept-words-sql "select c.doc_id, c.display from fhir_packages.canonical_concept c join batch b on b.id = c.doc_id") "),
+upd as (
+  update fhir_packages.canonical_search s set concept_words = coalesce(w.words, ''::tsvector)
+  from batch b left join words w on w.doc_id = b.id
+  where s.id = b.id
+  returning 1)
+select count(*) as docs from upd"))
+
+(defn fill-concept-words!
+  "Gives the words of their displays to the documents whose concepts were read before the words
+  were kept. Batches, each its own transaction, as in `sync-concepts!`. Returns the number of documents."
+  [context]
+  (loop [docs 0]
+    (let [n (:docs (first (pg/execute! context {:sql [fill-concept-words-sql concept-batch-size]})))]
+      (if (pos? n) (recur (+ docs n)) docs))))
 
 ;; ── Keeping it current ──────────────────────────────────────────────────────
 
@@ -359,9 +412,12 @@ select (select count(*) from upd) as docs, (select count(*) from ins) as concept
         :full   (rebuild-docs! quiet)
         :queued (update-queued-docs! quiet)
         nil)
-      (let [synced (sync-concepts! quiet)]
+      (let [synced (sync-concepts! quiet)
+            filled (fill-concept-words! quiet)]
         (when (pos? (:docs synced))
           (system/info context ::concepts (str (:concepts synced) " concepts read from " (:docs synced) " resources")))
+        (when (pos? filled)
+          (system/info context ::concept-words (str "concept words worked out for " filled " resources")))
         {:packages (count pending) :rebuilt rebuilt :concept-docs (:docs synced)}))))
 
 ;; ── Query ───────────────────────────────────────────────────────────────────
@@ -382,50 +438,61 @@ select (select count(*) from upd) as docs, (select count(*) from ins) as concept
 (def ^:private search-sql
   (str "
 with q as (select plainto_tsquery('english', ?) as words, lower(?) as code, ?::text as pattern),
--- concepts whose code is the query, and concepts whose display has every word of it
-hit as (
-  (select c.doc_id, true as by_code, " concept-json " as concept
-   from fhir_packages.canonical_concept c, q
-   where lower(c.code) = q.code
-   limit " concept-hit-limit ")
-  union all
-  (select c.doc_id, false, " concept-json "
-   from fhir_packages.canonical_concept c, q
-   where to_tsvector('english', c.display) @@ q.words and lower(c.code) <> q.code
-   limit " concept-hit-limit ")),
-concepts as (
-  select doc_id, bool_or(by_code) as code_hit, count(*) as concept_hits,
-         (coalesce(array_agg(concept) filter (where by_code), '{}')
-          || coalesce(array_agg(concept) filter (where not by_code), '{}'))[1:" concept-examples "] as concepts
-  from hit group by doc_id),
-ids as (
-  select s.id from fhir_packages.canonical_search s, q where s.tsv @@ q.words or s.url ilike q.pattern
-  union
-  select doc_id from concepts),
+-- resources that hold a concept whose code is the query
+code_hit as (
+  select array(select distinct c.doc_id
+               from (select c.doc_id from fhir_packages.canonical_concept c, q
+                     where lower(c.code) = q.code
+                     limit " concept-hit-limit ") c) as ids),
+-- by words of the name, title, URL and description, or of a concept display; by URL substring; by code.
+-- Only what the ranking needs: the rest is read for the resources on the page.
 cand as (
-  select " result-columns ",
+  select s.id as doc_id, s.url, s.package_name, s.authority,
          case when s.tsv @@ q.words then ts_rank_cd('" text-weights "', s.tsv, q.words, 1) else 0 end as text_rank,
          coalesce(s.url ilike q.pattern, false) as url_hit,
-         coalesce(h.code_hit, false) as code_hit, coalesce(h.concept_hits, 0) as concept_hits, to_jsonb(h.concepts) as concepts
-  from ids
-  join fhir_packages.canonical_search s on s.id = ids.id
-  left join concepts h on h.doc_id = s.id
-  cross join q
-  where (?::text is null or s.\"resourceType\" = ?)),
+         s.id = any((select ids from code_hit)::bigint[]) as code_hit,
+         coalesce(s.concept_words @@ q.words, false) as display_hit
+  from fhir_packages.canonical_search s, q
+  where (s.tsv @@ q.words or s.concept_words @@ q.words or s.url ilike q.pattern
+         or s.id = any((select ids from code_hit)::bigint[]))
+    and (?::text is null or s.\"resourceType\" = ?)),
 scored as (
   select *, (text_rank
              + case when url_hit then " url-match-score " else 0 end
-             + case when code_hit then " code-match-score " when concept_hits > 0 then " display-match-score " else 0 end)
+             + case when code_hit then " code-match-score " when display_hit then " display-match-score " else 0 end)
             * authority as score
   from cand),
 ranked as (
   select *, row_number() over (partition by package_name order by score desc, url) as package_rank
-  from scored)
-select *, count(*) over () as total,
-       score * greatest(" package-decay-floor ", power(" package-decay ", package_rank - 1)) as rank_score
-from ranked
-order by rank_score desc, url
-limit ? offset ?"))
+  from scored),
+page as (
+  select *, count(*) over () as total,
+         score * greatest(" package-decay-floor ", power(" package-decay ", package_rank - 1)) as rank_score
+  from ranked
+  order by rank_score desc, url
+  limit ? offset ?)
+select " result-columns ",
+       p.doc_id, p.text_rank, p.url_hit, p.code_hit, p.display_hit, p.score, p.package_rank, p.total, p.rank_score,
+       coalesce(m.concept_hits, 0) as concept_hits, to_jsonb(m.concepts) as concepts
+from page p
+join fhir_packages.canonical_search s on s.id = p.doc_id
+cross join q
+-- the concepts that matched are read for the resources on this page only
+left join lateral (
+  select least(count(*), " concept-count-limit ") as concept_hits,
+         (array_agg(x.concept order by x.by_code desc))[1:" concept-examples "] as concepts
+  from ((select true as by_code, " concept-json " as concept
+         from fhir_packages.canonical_concept c
+         where p.code_hit and c.doc_id = p.doc_id and lower(c.code) = q.code
+         limit " concept-count-limit ")
+        union all
+        (select false, " concept-json "
+         from fhir_packages.canonical_concept c
+         where p.display_hit and c.doc_id = p.doc_id
+           and to_tsvector('english', c.display) @@ q.words and lower(c.code) <> q.code
+         limit " concept-count-limit ")) x
+  having count(*) > 0) m on true
+order by p.rank_score desc, p.url"))
 
 (def ^:private browse-sql
   (str "
@@ -439,7 +506,8 @@ limit ? offset ?"))
 (defn search
   "One page of distinct canonical URLs, best first. Without a query: the most authoritative ones.
   Each row carries :total, the number of URLs that match, and :rank_score, the number it is ordered by.
-  A row found through its concepts also carries :concept_hits and :concepts, a few of those that matched."
+  A row found through its concepts also carries :concept_hits, how many of them matched, counted up to
+  `concept-count-limit`, and :concepts, a few of those."
   [context {:keys [q resource-type limit offset] :or {limit 100 offset 0}}]
   (let [rt (when-not (str/blank? resource-type) resource-type)]
     (if (str/blank? q)

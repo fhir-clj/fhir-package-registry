@@ -724,12 +724,15 @@ limit 1000
   "The line that says which concepts of a resource the query matched."
   [can]
   (when-let [concepts (seq (:concepts can))]
-    (let [more (- (:concept_hits can) (count concepts))]
+    (let [hits    (:concept_hits can)
+          ;; counting stops at the limit: 100 means 100 or more
+          capped? (>= hits search/concept-count-limit)
+          more    (- hits (count concepts))]
       [:div {:class "typo-ui-caption mt-0.5 truncate text-text-secondary"
              :title (str/join "\n" (map concept-label concepts))}
        "Concepts: "
        (interpose ", " (map (fn [c] [:span {:class "font-mono"} (concept-label c)]) concepts))
-       (when (pos? more) (str " and " (format-count more) " more"))])))
+       (when (pos? more) (str " and " (format-count more) (when capped? "+") " more"))])))
 
 (defn ranked-canonical-row
   "A row of the ranked search: one canonical URL, shown by its title, with the copy that represents it."

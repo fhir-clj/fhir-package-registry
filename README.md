@@ -97,7 +97,7 @@ A result found through its concepts says which ones matched:
 }
 ```
 
-`matched` is how many concepts of the resource matched, `examples` the first three of them.
+`matched` is how many concepts of the resource matched, counted up to 100, `examples` the first three of them.
 Concepts are read from the copy named in `package`, not from every version of the resource.
 
 `package` is the copy that represents the URL; `packages` and `copies` say in how many packages
