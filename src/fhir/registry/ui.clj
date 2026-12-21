@@ -153,7 +153,8 @@
   [[:packages   "/"           "Packages"]
    [:canonicals "/canonicals" "Canonicals"]
    [:timeline   "/timeline"   "Timeline"]
-   [:problems   "/problems"   "Problems"]])
+   [:problems   "/problems"   "Problems"]
+   [:about      "/about"      "About"]])
 
 (defn- active-section [request]
   (let [uri (or (:uri request) "/")]
@@ -161,6 +162,7 @@
       (str/starts-with? uri "/canonicals") :canonicals
       (str/starts-with? uri "/timeline")   :timeline
       (str/starts-with? uri "/problems")   :problems
+      (= uri "/about")                     :about
       :else                                :packages)))
 
 (def ^:private logo-mark
