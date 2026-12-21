@@ -972,6 +972,32 @@ limit 1000
     [:input {:type "hidden" :name "_format" :value "json"}]
     (ui/button :secondary {:type "submit"} (ico/document-arrow-down "size-4" :sm) "Open as JSON")]))
 
+(defn- truncate-words
+  "The first n characters of s, cut at a word boundary, with an ellipsis when shortened."
+  [s n]
+  (let [s (str/trim (str/replace (str s) #"\s+" " "))]
+    (if (<= (count s) n)
+      s
+      (let [cut (subs s 0 n)
+            at  (str/last-index-of cut " ")]
+        (str (str/trimr (if (and at (pos? at)) (subs cut 0 at) cut)) "…")))))
+
+(defn canonical-seo
+  "Title and meta description of a canonical page.
+  Thousands of resources share a bare name (Extension, Patient…), so the title adds the
+  resource type and the package; the description is one clause from the resource and one
+  sentence of attribution, kept near the 160 characters search engines show."
+  [{:keys [name url resourceType package_name package_version description title]}]
+  (let [label (or name url)
+        pkg   (str/trim (str package_name " " package_version))
+        about (truncate-words (or (not-empty description) (not-empty title) "") 60)]
+    {:title       (str/join " · " (remove str/blank? [label resourceType pkg]))
+     :description (str (str/join " " (remove str/blank? [resourceType label]))
+                       (when-not (str/blank? pkg) (str ", " pkg))
+                       (when-not (str/blank? about) (str ": " about))
+                       (if (str/ends-with? about "…") " " ". ")
+                       "FHIR Package Registry by Health Samurai, makers of Aidbox.")}))
+
 (defn ^{:http {:path "/canonicals/:id"}}
   show-canonical
   [context {{id :id} :route-params :as request}]
@@ -1024,7 +1050,7 @@ limit 1000
         (if (= "tab" (ui/hx-target request))
           (ui/fragment tabs-view)
           (ui/page
-           request {:title (or (:name canonical) (:url canonical))}
+           request (canonical-seo canonical)
            (ui/breadcrumbs
             ["/" "Packages"]
             [(str "/" (:package_name canonical)) (:package_name canonical)]
@@ -1324,6 +1350,40 @@ limit 1000
   {:status 200
    :headers {"content-type" "text/plain; charset=utf-8"}
    :body robots-txt})
+
+(defn- about-link [href text]
+  [:a {:href href :target "_blank" :rel "noopener" :hx-boost "false"
+       :class "font-medium text-text-primary underline decoration-border-primary underline-offset-2 hover:decoration-text-primary"}
+   text])
+
+(defn ^{:http {:path "/about"}}
+  about
+  "What the registry is and who runs it. Linked from the footer of every page."
+  [_context request]
+  (let [p (fn [& content] (into [:p {:class "text-sm leading-6 text-text-secondary"}] content))]
+    (ui/page
+     request {:title "About"
+              :description "get-ig.org is an npm-compatible FHIR package registry built and maintained by Health Samurai, the team behind the Aidbox FHIR server."}
+     (ui/page-header {:title "About get-ig.org"})
+     [:div {:class "max-w-3xl space-y-8"}
+      [:section {:class "space-y-4"}
+       (p "get-ig.org is an npm-compatible registry of FHIR packages. It mirrors the packages published to the HL7 FHIR package registry ("
+          (about-link "https://packages2.fhir.org/" "packages2.fhir.org")
+          "), including the HL7 core specifications, US Core and national and international implementation guides, and indexes the canonical resources inside them: StructureDefinition profiles and extensions, ValueSet and CodeSystem resources, SearchParameter, CapabilityStatement and OperationDefinition resources.")
+       (p "Use it to find a profile by name, a value set by the codes it holds, or a code by its display text, to compare versions of a canonical across package releases, and to install packages with the npm client:")
+       [:pre {:class "overflow-x-auto rounded-md border border-border-secondary bg-bg-secondary px-4 py-3 font-mono text-[13px] text-text-primary"}
+        "npm --registry https://fs.get-ig.org/pkgs install hl7.fhir.us.core"]
+       (p "A JSON search API for scripts and AI agents is documented in the "
+          (about-link (str ui/repo-url "#search-canonicals") "repository README") ".")]
+      [:section {:class "space-y-4"}
+       (ui/section-title "Who builds it")
+       (p "get-ig.org is built and maintained by " (about-link ui/health-samurai-url "Health Samurai")
+          ", a US healthcare interoperability company building health IT software since 2004 and working with FHIR since 2012. Its flagship product is "
+          (about-link ui/aidbox-url "Aidbox")
+          ", a FHIR server and platform used in production by healthcare developers worldwide, alongside FHIR-native products for terminology, forms, master data management and payer interoperability. This registry is the default package registry of Aidbox's Artifact Registry, and its source code is public under the "
+          (about-link "https://github.com/fhir-clj" "fhir-clj") " organization on GitHub.")
+       (p "Questions and issues: " (about-link (str ui/repo-url "/issues") "GitHub issues")
+          " or " (about-link "mailto:hello@health-samurai.io" "hello@health-samurai.io") ".")]])))
 
 
 (defn ^{:http {:path "/problems"}}

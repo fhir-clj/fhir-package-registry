@@ -615,3 +615,57 @@
     (testing "a hidden column hides its header and its cells"
       (is (= [false true false true]
              (map #(boolean (some-> % second :class (str/includes? "hidden md:table-cell"))) cells))))))
+
+(deftest canonical-seo-test
+  (testing "title names the resource, its type and its package; description stays short and ends with the publisher"
+    (let [{:keys [title description]} (registry/canonical-seo test-resource)]
+      (is (= "TestPatient · StructureDefinition · test.pkg 9.9.9" title))
+      (is (= "StructureDefinition TestPatient, test.pkg 9.9.9: Test fixture resource. FHIR Package Registry by Health Samurai, makers of Aidbox." description))))
+
+  (testing "a long resource description is cut at a word boundary"
+    (let [{:keys [description]} (registry/canonical-seo (assoc test-resource :description (str/join " " (repeat 30 "word"))))]
+      (is (str/includes? description "word word… FHIR Package Registry"))
+      (is (< (count description) 200))))
+
+  (testing "a resource with no name or description still gets a title"
+    (let [{:keys [title description]} (registry/canonical-seo {:url "http://x/ValueSet/v" :resourceType "ValueSet" :package_name "p" :package_version "1"})]
+      (is (= "http://x/ValueSet/v · ValueSet · p 1" title))
+      (is (= "ValueSet http://x/ValueSet/v, p 1. FHIR Package Registry by Health Samurai, makers of Aidbox." description)))))
+
+(deftest site-identity-test
+  (try
+    (insert-fixture!)
+    (let [resp (registry/show-canonical *context* {:route-params {:id test-id}
+                                                   :uri (str "/canonicals/" test-id "?tab=JSON")
+                                                   :headers {}})
+          body (:body resp)]
+      (is (= 200 (:status resp)))
+
+      (testing "the canonical page carries its own title and description"
+        (is (str/includes? body "<title>TestPatient · StructureDefinition · test.pkg 9.9.9 · FHIR Package Registry</title>"))
+        (is (re-find #"<meta content=\"StructureDefinition TestPatient, test.pkg 9.9.9: Test fixture resource\. FHIR Package Registry by Health Samurai, makers of Aidbox\.\" name=\"description\"" body))
+        (is (re-find #"property=\"og:title\"" body)))
+
+      (testing "one indexed address per page: the canonical link drops the query string"
+        (is (str/includes? body (str "<link href=\"https://get-ig.org/canonicals/" test-id "\" rel=\"canonical\"")))
+        (is (not (str/includes? body (str "https://get-ig.org/canonicals/" test-id "?tab")))))
+
+      (testing "every page names Health Samurai visibly and as the JSON-LD publisher"
+        (is (str/includes? body "Built and maintained by <a"))
+        (is (str/includes? body "https://www.health-samurai.io/"))
+        (is (str/includes? body "<script type=\"application/ld+json\">"))
+        (is (str/includes? body "\"@type\":\"Organization\""))
+        (is (str/includes? body "\"name\":\"Health Samurai\""))
+        (is (str/includes? body "href=\"/about\""))))
+    (finally
+      (delete-fixture!))))
+
+(deftest about-test
+  (let [resp (registry/about *context* {:uri "/about" :headers {}})
+        body (:body resp)]
+    (is (= 200 (:status resp)))
+    (is (str/includes? body "<title>About · FHIR Package Registry</title>"))
+    (is (str/includes? body "Health Samurai"))
+    (is (str/includes? body "Aidbox"))
+    (is (str/includes? body "since 2004"))
+    (is (str/includes? body "npm --registry https://fs.get-ig.org/pkgs install hl7.fhir.us.core"))))

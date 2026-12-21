@@ -194,13 +194,71 @@
            :aria-label "Source on GitHub"}
        github-icon]]]))
 
+;; ── Site identity (SEO) ─────────────────────────────────────────────────────
+;; Who runs the registry. Crawlers index the canonical pages, so the attribution
+;; is rendered in the shared shell: visible in the footer, in <head> as the
+;; description / Open Graph tags, and as JSON-LD that names the publisher.
+
+(def site-url "https://get-ig.org")
+
+(def default-description
+  "npm-compatible FHIR package registry with search over every profile, extension, value set and code system. By Health Samurai, makers of the Aidbox FHIR server.")
+
+(def health-samurai-url "https://www.health-samurai.io/")
+(def aidbox-url "https://www.health-samurai.io/fhir-server")
+
+(defn- external-link [href text]
+  [:a {:href href :target "_blank" :rel "noopener" :hx-boost "false" :class "hover:text-text-primary"} text])
+
+(def ^:private json-ld
+  (json/generate-string
+   {"@context" "https://schema.org"
+    "@graph"
+    [{"@type"       "Organization"
+      "@id"         (str health-samurai-url "#organization")
+      "name"        "Health Samurai"
+      "url"         health-samurai-url
+      "logo"        "https://www.health-samurai.io/assets/images/favicons/apple-touch-icon.png"
+      "sameAs"      ["https://github.com/HealthSamurai"
+                     "https://www.linkedin.com/company/health-samurai/"]
+      "description" "Health Samurai builds Aidbox, a FHIR server and platform for healthcare developers, and other FHIR-native products for healthcare interoperability."}
+     {"@type"       "WebSite"
+      "@id"         (str site-url "/#website")
+      "url"         (str site-url "/")
+      "name"        (str "get-ig.org · " app-name)
+      "description" "npm-compatible registry of FHIR packages and implementation guides with search over every canonical resource."
+      "publisher"   {"@id" (str health-samurai-url "#organization")}
+      "potentialAction" {"@type"       "SearchAction"
+                         "target"      (str site-url "/canonicals?search={search_term_string}")
+                         "query-input" "required name=search_term_string"}}
+     {"@type"               "SoftwareApplication"
+      "name"                app-name
+      "applicationCategory" "DeveloperApplication"
+      "operatingSystem"     "Any"
+      "url"                 (str site-url "/")
+      "codeRepository"      repo-url
+      "author"              {"@id" (str health-samurai-url "#organization")}
+      "offers"              {"@type" "Offer" "price" "0" "priceCurrency" "USD"}}]}))
+
+(defn- page-url
+  "Absolute URL of the request without its query string: one indexed address per page
+  (?tab= and _format= variants are closed in robots.txt as well)."
+  [request]
+  (str site-url (first (str/split (or (:uri request) "/") #"\?" 2))))
+
 (defn- footer []
   [:footer {:class "mt-16 border-t border-border-secondary"}
    [:div {:class "typo-ui-caption mx-auto flex max-w-7xl flex-wrap items-center gap-x-6 gap-y-2 px-4 py-6 text-text-secondary sm:px-6 lg:px-8"}
     [:span "npm-compatible registry for FHIR packages"]
     [:code {:class "font-mono text-text-tertiary"} "npm --registry https://fs.get-ig.org/pkgs"]
     [:div {:class "flex-1"}]
-    [:a {:href repo-url :target "_blank" :rel "noopener" :hx-boost "false" :class "hover:text-text-primary"} "GitHub"]]])
+    (external-link repo-url "GitHub")
+    [:p {:class "basis-full text-text-tertiary"}
+     "Built and maintained by " (external-link health-samurai-url "Health Samurai")
+     ", the team behind " (external-link aidbox-url "Aidbox")
+     ", a FHIR server and platform for healthcare developers. Source code on "
+     (external-link repo-url "GitHub") ". "
+     [:a {:href "/about" :class "hover:text-text-primary"} "About this registry"] "."]]])
 
 (def ^:private favicon
   (str "data:image/svg+xml,"
@@ -210,34 +268,47 @@
              "<path fill='#fff' transform='translate(6 6) scale(.833)' fill-rule='evenodd' d='M12.963 2.286a.75.75 0 0 0-1.071-.136 9.742 9.742 0 0 0-3.539 6.176 7.547 7.547 0 0 1-1.705-1.715.75.75 0 0 0-1.152-.082A9 9 0 1 0 15.68 4.534a7.46 7.46 0 0 1-2.717-2.248ZM15.75 14.25a3.75 3.75 0 1 1-7.313-1.172c.628.465 1.35.81 2.133 1a5.99 5.99 0 0 1 1.925-3.546 3.75 3.75 0 0 1 3.255 3.718Z'/>"
              "</svg>"))))
 
-(defn- document [request title content]
-  [:html {:lang "en"}
-   [:head
-    [:meta {:charset "utf-8"}]
-    [:meta {:name "viewport" :content "width=device-width, initial-scale=1"}]
-    [:title (if title (str title " · " app-name) app-name)]
-    [:link {:rel "icon" :href favicon}]
-    [:link {:rel "preload" :href (asset-url "fonts/inter-latin.woff2") :as "font" :type "font/woff2" :crossorigin "anonymous"}]
-    [:link {:rel "stylesheet" :href (asset-url "app.build.css")}]
-    [:script {:src (asset-url "htmx.min.js")}]
-    [:script {:src (asset-url "htmx-ext-preload.min.js")}]
-    [:script {:src (asset-url "app.js")}]]
-   [:body {:hx-boost "true" :hx-ext "preload"}
-    [:a {:href "#main"
-         :class "sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-2 focus:z-50 focus:rounded-md focus:bg-bg-primary focus:px-3 focus:py-2 focus:shadow-dropdown"}
-     "Skip to content"]
-    [:div#progress {:role "progressbar" :aria-label "Loading" :aria-hidden "true"} [:div]]
-    (header request)
-    [:main#main {:class "mx-auto min-h-[60vh] max-w-7xl px-4 py-8 sm:px-6 lg:px-8"} content]
-    (footer)
-    [:div#toasts {:class "pointer-events-none fixed bottom-4 right-4 z-50 flex flex-col gap-2" :aria-live "polite"}]]])
+(defn- document [request title description content]
+  (let [full-title  (if title (str title " · " app-name) app-name)
+        description (or description default-description)
+        url         (page-url request)]
+    [:html {:lang "en"}
+     [:head
+      [:meta {:charset "utf-8"}]
+      [:meta {:name "viewport" :content "width=device-width, initial-scale=1"}]
+      [:title full-title]
+      [:meta {:name "description" :content description}]
+      [:link {:rel "canonical" :href url}]
+      [:meta {:property "og:site_name" :content (str "get-ig.org · " app-name " by Health Samurai")}]
+      [:meta {:property "og:type" :content "website"}]
+      [:meta {:property "og:title" :content full-title}]
+      [:meta {:property "og:description" :content description}]
+      [:meta {:property "og:url" :content url}]
+      [:meta {:name "twitter:card" :content "summary"}]
+      [:script {:type "application/ld+json"} (h/raw json-ld)]
+      [:link {:rel "icon" :href favicon}]
+      [:link {:rel "preload" :href (asset-url "fonts/inter-latin.woff2") :as "font" :type "font/woff2" :crossorigin "anonymous"}]
+      [:link {:rel "stylesheet" :href (asset-url "app.build.css")}]
+      [:script {:src (asset-url "htmx.min.js")}]
+      [:script {:src (asset-url "htmx-ext-preload.min.js")}]
+      [:script {:src (asset-url "app.js")}]]
+     [:body {:hx-boost "true" :hx-ext "preload"}
+      [:a {:href "#main"
+           :class "sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-2 focus:z-50 focus:rounded-md focus:bg-bg-primary focus:px-3 focus:py-2 focus:shadow-dropdown"}
+       "Skip to content"]
+      [:div#progress {:role "progressbar" :aria-label "Loading" :aria-hidden "true"} [:div]]
+      (header request)
+      [:main#main {:class "mx-auto min-h-[60vh] max-w-7xl px-4 py-8 sm:px-6 lg:px-8"} content]
+      (footer)
+      [:div#toasts {:class "pointer-events-none fixed bottom-4 right-4 z-50 flex flex-col gap-2" :aria-live "polite"}]]]))
 
 (defn page
-  "Full page response. opts: {:title \"…\" :status 200}"
-  [request {:keys [title status]} & content]
+  "Full page response. opts: {:title \"…\" :description \"…\" :status 200}
+  :description is the meta / Open Graph description; the site default when omitted."
+  [request {:keys [title description status]} & content]
   {:status (or status 200)
    :headers {"content-type" "text/html; charset=utf-8"}
-   :body (str "<!DOCTYPE html>\n" (h/html (document request title content)))})
+   :body (str "<!DOCTYPE html>\n" (h/html (document request title description content)))})
 
 (defn breadcrumbs
   "(breadcrumbs [\"/\" \"Packages\"] [\"/hl7.fhir.us.core\" \"hl7.fhir.us.core\"] [nil \"8.0.0\"])
