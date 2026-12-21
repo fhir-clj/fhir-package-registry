@@ -1,5 +1,9 @@
 # FHIR Package registry implementation
 
+**[get-ig.org](https://get-ig.org)** is an npm-compatible FHIR package registry with search over
+every canonical resource, built and maintained by [Health Samurai](https://www.health-samurai.io/),
+the team behind the [Aidbox](https://www.health-samurai.io/fhir-server) FHIR server.
+
 This is a FHIR Package Registry implementation, which is extremely scalable and fast.
 And by serving most of the API from GCP bucket, it is able to handle a large number of requests.
 
