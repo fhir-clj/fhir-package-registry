@@ -322,6 +322,19 @@ where s.url = ? order by c.code" u]}))
       (is (= 2 (:concept_hits (first (search/search *context* {:q "crimson quibble"})))))
       (is (= #{system colors} (set (found "azure quibbles")))))
 
+    (testing "words from different concepts find the resource, which then shows no concept"
+      (let [hit (first (search/search *context* {:q "teal azure quibble"}))]
+        (is (= colors (:url hit)))
+        (is (:display_hit hit))
+        (is (= 0 (:concept_hits hit)))))
+
+    (testing "concepts read before their words were kept get them from the stored concepts"
+      (pg/execute! *context* {:sql ["update fhir_packages.canonical_search set concept_words = null where url = ?" system]})
+      (is (= [] (found "crimson quibble")) "the words, not the concepts, find the resource")
+      (is (= 1 (search/fill-concept-words! *context*)))
+      (is (= [system] (found "crimson quibble")))
+      (is (= 0 (search/fill-concept-words! *context*))))
+
     (testing "a resource found by its name carries no concepts"
       (let [hit (first (search/search *context* {:q "zzqx colors"}))]
         (is (= colors (:url hit)))
