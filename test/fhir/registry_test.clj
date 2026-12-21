@@ -668,4 +668,7 @@
     (is (str/includes? body "Health Samurai"))
     (is (str/includes? body "Aidbox"))
     (is (str/includes? body "since 2004"))
-    (is (str/includes? body "npm --registry https://fs.get-ig.org/pkgs install hl7.fhir.us.core"))))
+    (is (str/includes? body "npm --registry https://fs.get-ig.org/pkgs install hl7.fhir.us.core"))
+    (testing "About is in the main menu and marked as the current section"
+      (is (re-find #"<a aria-current=\"page\" class=\"[^\"]*\" href=\"/about\">About</a>" body))
+      (is (not (re-find #"<a aria-current=\"page\" class=\"[^\"]*\" href=\"/\">" body))))))

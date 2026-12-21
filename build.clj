@@ -13,7 +13,9 @@
 
 (defn uber [_]
   (clean nil)
-  (sh "tailwindcss" "-i" "./resources/public/app.css" "-o" "./resources/public/app.build.css")
+  (let [{:keys [exit err]} (sh "tailwindcss" "-i" "./resources/public/app.css" "-o" "./resources/public/app.build.css")]
+    (when-not (zero? exit)
+      (throw (ex-info (str "tailwindcss failed: " err) {:exit exit}))))
   (b/copy-dir {:src-dirs ["src" "resources"]
                :target-dir class-dir})
   (b/compile-clj {:basis @basis
